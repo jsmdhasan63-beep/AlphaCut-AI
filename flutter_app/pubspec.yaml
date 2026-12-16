@@ -1,0 +1,18 @@
+name: alphacut_ai_studio
+description: AlphaCut AI Studio cross-platform interface
+publish_to: none
+version: 0.3.0-beta+4
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  file_picker: ^8.1.7
+  url_launcher: ^6.3.1
+  http: ^1.2.2
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+flutter:
+  uses-material-design: true

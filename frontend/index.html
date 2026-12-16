@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#121212">
+  <meta name="description" content="AlphaCut AI Studio — a local-first creative workspace for image, video and AI workflows.">
+  <title>AlphaCut AI Studio</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body spellcheck="false">
+  <div class="app-shell">
+    <header class="topbar">
+      <button id="themeBtn" class="theme-switch" type="button" aria-label="Cycle studio theme" title="Change accent theme">
+        <span class="theme-orb" aria-hidden="true"></span><span id="themeName">Emerald-Mint</span><span class="chevron" aria-hidden="true">⌄</span>
+      </button>
+      <button id="topPluginBtn" class="plugin-icon-only hidden" type="button" aria-label="Connected NLE plugin" title="Verified NLE Bridge">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v4M15 3v4M7 7h10a1 1 0 0 1 1 1v3a6 6 0 0 1-5 5.91V21h-2v-4.09A6 6 0 0 1 6 11V8a1 1 0 0 1 1-1Z"/></svg>
+      </button>
+      <div class="topbar-right">
+        <a class="follow-button" href="https://instagram.com/maisaifulhoon" target="_blank" rel="noopener noreferrer">Follow @maisaifulhoon  <span aria-hidden="true">↗</span></a>
+        <button id="menuTrigger" class="more-menu-btn" type="button" aria-label="Studio menu" title="Plugins &amp; Offline NVIDIA Models" aria-haspopup="true" aria-expanded="false" aria-controls="moreMenuPopover">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5.5" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="12" cy="18.5" r="1.65"/></svg>
+        </button>
+      </div>
+      <div id="moreMenuPopover" class="more-menu-popover hidden" role="dialog" aria-label="Plugins and offline NVIDIA models">
+        <div class="menu-section" id="pluginsMenuSection">
+          <div class="menu-section-head">
+            <span class="control-label">PLUGINS</span>
+            <span id="bridgeMenuBadge" class="preset-hint">Standalone</span>
+          </div>
+          <p class="menu-subtext">DaVinci Resolve · Premiere Pro · After Effects · CapCut</p>
+          <p id="bridgeStandaloneHint" class="menu-hint">Launch from a supported NLE bridge to unlock V1–V6 tracks and timeline insertion.</p>
+          <div id="bridgeControls" class="bridge-controls hidden" aria-label="Verified NLE bridge controls">
+            <span id="bridgeHostLabel" class="bridge-host-pill">NLE BRIDGE</span>
+            <label class="sr-only" for="track">Timeline track</label>
+            <select id="track" aria-label="Timeline track"><option value="V1">V1</option><option value="V2">V2</option><option value="V3">V3</option><option value="V4">V4</option><option value="V5">V5</option><option value="V6">V6</option></select>
+            <button id="insertBtn" class="button button-subtle" type="button" disabled>Insert to Timeline</button>
+          </div>
+        </div>
+        <div class="menu-divider" aria-hidden="true"></div>
+        <div class="menu-section" id="nvidiaMenuSection">
+          <div class="nvidia-models-head">
+            <span class="control-label">OFFLINE NVIDIA MODELS</span>
+            <span id="nvidiaModelCount" class="preset-hint">0 / 2</span>
+          </div>
+          <p id="hwQuickSummary" class="menu-subtext">Detecting CPU / GPU capability…</p>
+          <div class="nvidia-model-list" id="nvidiaModelList">
+            <div class="nvidia-model-row" data-nv-model="nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B">
+              <span class="nv-meta"><strong>NVIDIA-Nemotron-3.5-Bolt-E4B</strong><small id="nvBoltState">Fast · Not installed (6.7 GiB)</small></span>
+              <div class="nv-actions">
+                <button class="nv-btn" data-nv-locate="nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B" type="button">Locate</button>
+                <button class="nv-btn nv-btn-accent nv-btn-dl" data-nv-download="nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B" type="button"><svg class="nv-dl-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg><span class="nv-btn-label">Download</span></button>
+              </div>
+            </div>
+            <div class="nvidia-model-row" data-nv-model="nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1">
+              <span class="nv-meta"><strong>Llama-3.1-Nemotron-Nano-VL-8B-V1</strong><small id="nvVlState">Better · Not installed (16.3 GiB)</small></span>
+              <div class="nv-actions">
+                <button class="nv-btn" data-nv-locate="nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1" type="button">Locate</button>
+                <button class="nv-btn nv-btn-accent nv-btn-dl" data-nv-download="nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1" type="button"><svg class="nv-dl-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg><span class="nv-btn-label">Download</span></button>
+              </div>
+            </div>
+          </div>
+          <div id="nvidiaLocateBox" class="nv-locate-box hidden">
+            <input id="nvidiaLocateInput" type="text" placeholder="Folder or weight file path (e.g. D:\Models\NVIDIA-Nemotron-3.5-Bolt-E4B)" aria-label="Local NVIDIA model path">
+            <button id="nvidiaLocateConfirm" class="nv-btn nv-btn-accent" type="button">Verify</button>
+            <button id="nvidiaLocateCancel" class="nv-btn" type="button">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="intro-row">
+        <div class="intro-content">
+          <div class="eyebrow"><span class="eyebrow-dot"></span> LOCAL-FIRST CREATIVE WORKSPACE</div>
+          <h1 class="studio-wordmark">Alphacut AI Studio.</h1>
+          <div class="nle-promo-slot" aria-live="off">
+            <div id="nlePromoBanner" class="nle-promo-banner is-visible" role="note" spellcheck="false">
+              <span class="promo-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 3v4M15 3v4M7 7h10a1 1 0 0 1 1 1v3a6 6 0 0 1-5 5.91V21h-2v-4.09A6 6 0 0 1 6 11V8a1 1 0 0 1 1-1Z"/></svg></span>
+              <span id="promoCopyPrimary" class="promo-copy">NVIDIA Local GPU · Bolt-E4B &amp; Nano-VL-8B (<span id="promoNvidiaCount">0 / 2</span>)</span>
+              <span id="promoCopySecondary" class="promo-copy hidden">Install DaVinci Resolve | Premiere Pro | After Effects | CapCut - plugin</span>
+            </div>
+          </div>
+          <p class="hero-tagline">Make the subject <span>the whole story.</span></p>
+          <p class="intro-copy">Precision cutouts. Cinematic edits. One focused workspace.</p>
+        </div>
+        <div class="engine-status" aria-live="polite"><span class="status-light"></span><span id="statusText">Checking local engine…</span></div>
+      </section>
+
+      <nav class="mode-switcher" aria-label="Studio workspace" role="tablist">
+        <button class="mode-tab active" data-mode="image" type="button" role="tab" aria-selected="true" aria-controls="imageWorkspace"><span class="tab-index">01</span> image</button>
+        <button class="mode-tab" data-mode="video" type="button" role="tab" aria-selected="false" aria-controls="videoWorkspace"><span class="tab-index">02</span> Video</button>
+        <button class="mode-tab" data-mode="ai" type="button" role="tab" aria-selected="false" aria-controls="aiWorkspace"><span class="tab-index">03</span> AI Mode</button>
+      </nav>
+
+      <section id="imageWorkspace" class="workspace" role="tabpanel">
+        <div class="workspace-heading"><div><span class="section-kicker">IMAGE WORKSPACE</span><h2>Background removal</h2></div><span class="local-tag"><i></i> LOCAL ONNX</span></div>
+        <div class="toolbar-row">
+          <div class="control-group"><span class="control-label">PROCESSING</span><div class="segmented" data-group="image-quality" role="group" aria-label="Image processing quality">
+            <button class="segment active" data-quality="Fast" type="button" aria-pressed="true">Fast</button><button class="segment" data-quality="Better" type="button" aria-pressed="false">Better</button><button class="segment" data-quality="Upscale / Clean" type="button" aria-pressed="false">Upscale / Clean</button>
+          </div></div>
+          <div class="control-group"><span class="control-label">BACKDROP</span><div class="backdrop-row" data-group="image-backdrop" role="group" aria-label="Image preview backdrop">
+            <button class="backdrop-choice active" data-backdrop="Alpha" type="button" aria-pressed="true"><i class="swatch swatch-alpha"></i>Alpha</button><button class="backdrop-choice" data-backdrop="Green" type="button" aria-pressed="false"><i class="swatch swatch-green"></i>Green</button><button class="backdrop-choice" data-backdrop="White" type="button" aria-pressed="false"><i class="swatch swatch-white"></i>White</button><button class="backdrop-choice" data-backdrop="Black" type="button" aria-pressed="false"><i class="swatch swatch-black"></i>Black</button>
+          </div></div>
+          <div class="control-group control-group-model-picker">
+            <span class="control-label">MODEL</span>
+            <div class="model-picker" id="imageModelPicker" data-section="image" spellcheck="false">
+              <button class="model-trigger-btn" id="imageModelTrigger" type="button" aria-haspopup="dialog" aria-expanded="false" spellcheck="false">
+                <span class="model-status-dot is-empty" id="imageModelDot" aria-hidden="true"></span>
+                <span class="model-trigger-label" id="imageModelLabel">No models ready</span>
+                <span class="model-trigger-caret" aria-hidden="true">▾</span>
+              </button>
+              <div class="model-popover hidden" id="imageModelPopover" role="dialog" aria-label="Available image models" spellcheck="false"></div>
+            </div>
+          </div>
+        </div>
+        <div class="work-grid">
+          <label class="upload-card" id="imageDrop" for="imageFile" tabindex="0">
+            <input id="imageFile" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden>
+            <span class="upload-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 16.5v2A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-2"/></svg></span>
+            <strong>Drop your image here</strong><span class="upload-hint">or browse files from your device</span>
+            <span class="file-types">png · jpg · webp · video</span>
+            <span class="file-limit-note">MAX 25 MB</span>
+            <span id="imageName" class="selected-file">No file selected</span>
+          </label>
+          <div class="preview-card">
+            <div class="preview-toolbar"><div><span class="control-label">CANVAS PREVIEW</span><span class="preview-title">Before <b>/</b> After</span></div><label class="aspect-control"><span>RATIO</span><select id="aspect"><option>Original</option><option>1:1</option><option>16:9</option><option>9:16</option><option>4:5</option><option>5:4</option></select></label></div>
+            <div class="compare-stage checker" id="imagePreview"><div class="compare-empty"><span class="empty-glyph">◫</span><strong>Your canvas is ready</strong><span>Upload an image to preview your cutout</span></div></div>
+            <div class="compare-control"><span>BEFORE</span><input id="imageCompare" type="range" min="0" max="100" value="50" aria-label="Before and after comparison"><span>AFTER</span><button id="imageAutoSweep" class="sweep-btn" type="button" disabled spellcheck="false"><span class="sweep-dot" aria-hidden="true"></span>Auto-Sweep</button></div>
+            <div class="preview-meta"><span id="previewState">Waiting for an image</span><span>LOCAL ONNX PROCESSING</span></div>
+          </div>
+        </div>
+        <div class="bottom-actions"><div class="action-note"><span class="action-check">✓</span> Your original stays untouched</div><button id="removeImage" class="button button-primary" type="button" disabled>Remove Background <span>↗</span></button><a id="downloadImage" class="button button-download disabled" href="#" aria-disabled="true">Download PNG / Alpha <span>↓</span></a></div>
+      </section>
+
+      <section id="videoWorkspace" class="workspace hidden" role="tabpanel" aria-hidden="true">
+        <div class="workspace-heading"><div><span class="section-kicker">VIDEO WORKSPACE</span><h2>Motion cutout</h2></div><span class="local-tag"><i></i> STRICTLY UNDER 50 MB</span></div>
+        <div class="toolbar-row">
+          <div class="control-group"><span class="control-label">PROCESSING</span><div class="segmented" data-group="video-quality" role="group" aria-label="Video processing quality">
+            <button class="segment active" data-quality="Fast" type="button" aria-pressed="true">Fast</button><button class="segment" data-quality="Better" type="button" aria-pressed="false">Better</button><button class="segment" data-quality="Upscale / Clean" type="button" aria-pressed="false">Upscale / Clean</button>
+          </div></div>
+          <div class="control-group"><span class="control-label">BACKDROP</span><div class="backdrop-row" data-group="video-backdrop" role="group" aria-label="Video preview backdrop">
+            <button class="backdrop-choice active" data-backdrop="Alpha" type="button" aria-pressed="true"><i class="swatch swatch-alpha"></i>Alpha</button><button class="backdrop-choice" data-backdrop="Green" type="button" aria-pressed="false"><i class="swatch swatch-green"></i>Green</button><button class="backdrop-choice" data-backdrop="White" type="button" aria-pressed="false"><i class="swatch swatch-white"></i>White</button><button class="backdrop-choice" data-backdrop="Black" type="button" aria-pressed="false"><i class="swatch swatch-black"></i>Black</button>
+          </div></div>
+          <div class="control-group control-group-model-picker">
+            <span class="control-label">MODEL</span>
+            <div class="model-picker" id="videoModelPicker" data-section="video" spellcheck="false">
+              <button class="model-trigger-btn" id="videoModelTrigger" type="button" aria-haspopup="dialog" aria-expanded="false" spellcheck="false">
+                <span class="model-status-dot is-empty" id="videoModelDot" aria-hidden="true"></span>
+                <span class="model-trigger-label" id="videoModelLabel">No models ready</span>
+                <span class="model-trigger-caret" aria-hidden="true">▾</span>
+              </button>
+              <div class="model-popover hidden" id="videoModelPopover" role="dialog" aria-label="Available video models" spellcheck="false"></div>
+            </div>
+          </div>
+        </div>
+        <div class="work-grid">
+          <label class="upload-card" id="videoDrop" for="videoFile" tabindex="0">
+            <input id="videoFile" type="file" accept=".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm" hidden>
+            <span class="upload-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 16.5v2A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-2"/></svg></span>
+            <strong>Drop your video here</strong><span class="upload-hint">or browse files from your device</span>
+            <span class="file-types">png · jpg · webp · video</span>
+            <span class="file-limit-note">STRICTLY UNDER 50 MB</span>
+            <span id="videoName" class="selected-file">No file selected</span>
+          </label>
+          <div class="preview-card">
+            <div class="preview-toolbar"><div><span class="control-label">VIDEO CANVAS</span><span class="preview-title">Before <b>/</b> After</span></div><label class="aspect-control"><span>RATIO</span><select id="videoAspect"><option>Original</option><option>1:1</option><option>16:9</option><option>9:16</option><option>4:5</option><option>5:4</option></select></label></div>
+            <div class="video-stage" id="videoPreview"><div class="compare-empty"><span class="empty-glyph">▷</span><strong>Your video preview</strong><span>Choose a clip under 50 MB</span></div></div>
+            <div class="compare-control" id="videoCompareControl"><span>BEFORE</span><input id="videoCompare" type="range" min="0" max="100" value="50" aria-label="Video before and after comparison" disabled><span>AFTER</span><button id="videoAutoSweep" class="sweep-btn" type="button" disabled spellcheck="false"><span class="sweep-dot" aria-hidden="true"></span>Auto-Sweep</button></div>
+            <div class="preview-meta"><span id="videoState">Waiting for a video</span><span>BEFORE / AFTER</span></div>
+          </div>
+        </div>
+        <div class="bottom-actions"><div class="action-note"><span class="action-check">✓</span> Files at or above 50 MB are rejected</div><button id="stageVideo" class="button button-primary" type="button" disabled>Remove Background <span>↗</span></button><button id="downloadVideo" class="button button-download disabled" type="button" disabled>Download Alpha <span>↓</span></button></div>
+        <p class="inline-notice" id="videoNotice" role="status">Video upload validation and playback are available. Alpha-video segmentation/export requires the native video pipeline; no output is fabricated.</p>
+      </section>
+
+      <section id="aiWorkspace" class="workspace hidden" role="tabpanel" aria-hidden="true">
+        <div class="workspace-heading"><div><span class="section-kicker">AI CREATIVE WORKSPACE</span><h2>Direct the next frame</h2></div><span class="local-tag"><i></i> MULTI-PROVIDER</span></div>
+        <div class="ai-studio-grid">
+          <div class="ai-controls">
+            <div class="control-label">AI MODEL - WORKFLOW</div>
+            <div class="tool-grid" id="aiTools">
+              <button class="tool-card active" data-tool="Generate & Motion" type="button" aria-pressed="true"><span class="tool-icon">✳</span><strong>Generate & Motion</strong><small>Images &amp; Video generation</small></button>
+              <button class="tool-card" data-tool="Smart Edit & Multi-Ref" type="button" aria-pressed="false"><span class="tool-icon">⌘</span><strong>Smart Edit &amp; Multi-Ref</strong><small>Guide edits with visual reference</small></button>
+              <button class="tool-card" data-tool="Erase & Relight" type="button" aria-pressed="false"><span class="tool-icon">◉</span><strong>Erase &amp; Relight</strong><small>Refine objects, shadows &amp; lighting</small></button>
+              <button class="tool-card" data-tool="Upscale & Enhance" type="button" aria-pressed="false"><span class="tool-icon">⤢</span><strong>Upscale &amp; Enhance</strong><small>Restore detail &amp; clarity</small></button>
+              <button class="tool-card wide" data-tool="Creator / Product Studio" type="button" aria-pressed="false"><span class="tool-icon">◇</span><strong>Creator / Product Studio</strong><small>Product scenes &amp; campaign visuals</small></button>
+            </div>
+            <div class="ai-setting-grid">
+              <div class="field-label">
+                <span>MODEL</span>
+                <div class="model-picker" id="aiModelPicker" data-section="ai" spellcheck="false">
+                  <button class="model-trigger-btn model-trigger-wide" id="aiModelTrigger" type="button" aria-haspopup="dialog" aria-expanded="false" spellcheck="false">
+                    <span class="model-status-dot is-empty" id="aiModelDot" aria-hidden="true"></span>
+                    <span class="model-trigger-label" id="aiModelLabel">No models ready</span>
+                    <span class="model-trigger-caret" aria-hidden="true">▾</span>
+                  </button>
+                  <div class="model-popover hidden" id="aiModelPopover" role="dialog" aria-label="Available generation models" spellcheck="false"></div>
+                </div>
+              </div>
+              <div class="field-label">QUALITY<div class="segmented quality-segment" role="group" aria-label="AI quality"><button class="segment active" data-ai-quality="Fast" type="button" aria-pressed="true">Fast</button><button class="segment" data-ai-quality="Better" type="button" aria-pressed="false">Better</button></div></div>
+            </div>
+            <label class="field-label prompt-label">CREATIVE DIRECTION<textarea id="prompt" spellcheck="true" placeholder="Describe subject, scene, lighting, movement and mood…"></textarea></label>
+            <div class="preset-section"><div class="preset-heading"><span class="control-label">CAMERA MOVEMENT</span><span class="preset-hint">SELECT ONE</span></div><div class="pill-row" id="cameraPresets"><button class="preset-pill active" data-camera="Dolly" type="button" aria-pressed="true">Dolly</button><button class="preset-pill" data-camera="Zoom" type="button" aria-pressed="false">Zoom</button><button class="preset-pill" data-camera="Orbit" type="button" aria-pressed="false">Orbit</button><button class="preset-pill" data-camera="Tracking" type="button" aria-pressed="false">Tracking</button><button class="preset-pill" data-camera="Crane" type="button" aria-pressed="false">Crane</button><button class="preset-pill" data-camera="FPV" type="button" aria-pressed="false">FPV</button></div></div>
+            <div class="preset-section"><div class="preset-heading"><span class="control-label">VISUAL LOOK</span><span class="preset-hint">SELECT ONE</span></div><div class="pill-row" id="lookPresets"><button class="preset-pill active" data-look="kodak_film" type="button" aria-pressed="true">kodak_film</button><button class="preset-pill" data-look="hard_flash" type="button" aria-pressed="false">hard_flash</button><button class="preset-pill" data-look="hazy_dreamy" type="button" aria-pressed="false">hazy_dreamy</button><button class="preset-pill" data-look="rough_realism" type="button" aria-pressed="false">rough_realism</button></div></div>
+            <div class="reference-area"><div class="reference-heading"><span class="control-label">REFERENCE IMAGES</span><span id="referenceCount" class="preset-hint">0 / 4</span></div><label class="reference-box" id="referenceDrop" for="references"><span><b>＋</b> Add reference images</span><small>UP TO 4 REFERENCES · AI MODE</small><input id="references" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden></label><div id="referenceList" class="reference-list" aria-live="polite"></div></div>
+            <button id="runAI" class="button button-primary ai-run" type="button">Run AI <span>↗</span></button>
+            <p class="inline-notice">Provider keys are configured server-side. Missing or unavailable providers return an explicit error.</p>
+          </div>
+          <div class="preview-card ai-preview-card">
+            <div class="preview-toolbar"><div><span class="control-label">CREATIVE CANVAS</span><span class="preview-title">Before <b>/</b> After</span></div><span class="canvas-tag">AI MODE</span></div>
+            <div class="ai-canvas checker" id="aiPreview"><div class="compare-empty"><span class="empty-glyph">✧</span><strong>Your creative canvas</strong><span>Choose a workflow and describe your direction</span></div></div>
+            <div class="compare-control"><span>BEFORE</span><input id="aiCompare" type="range" min="0" max="100" value="50" aria-label="AI before and after comparison"><span>AFTER</span><button id="aiAutoSweep" class="sweep-btn" type="button" disabled spellcheck="false"><span class="sweep-dot" aria-hidden="true"></span>Auto-Sweep</button></div>
+            <div class="preview-meta"><span id="aiState">Ready for creative direction</span><span>UP TO 4 REFERENCES</span></div>
+            <div class="ai-download-row"><button id="downloadAI" class="button button-download disabled" type="button" disabled>Download PNG / Alpha <span>↓</span></button></div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer><span>ALPHACUT AI STUDIO · <b>0.3.0 beta</b></span><span>LOCAL-FIRST <i></i> PRIVATE BY DEFAULT</span></footer>
+  </div>
+  <div id="nvidiaConfirmModal" class="nv-confirm-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirmModelTitle">
+    <div class="nv-confirm-dialog">
+      <div class="nv-confirm-head">
+        <div>
+          <span class="control-label">HARDWARE CAPABILITY CHECK</span>
+          <h2 id="confirmModelTitle">Download Offline NVIDIA Model</h2>
+        </div>
+        <span id="confirmCompatBadge" class="compat-badge">Checking hardware…</span>
+      </div>
+      <p id="confirmCompatReason" class="nv-confirm-reason">Comparing detected CPU, RAM, GPU and VRAM against model requirements.</p>
+      <div class="nv-spec-grid">
+        <div class="nv-spec-card">
+          <span class="control-label">YOUR SYSTEM HARDWARE</span>
+          <dl class="nv-spec-list">
+            <div><dt>CPU</dt><dd id="confirmUserCpu">—</dd></div>
+            <div><dt>System RAM</dt><dd id="confirmUserRam">—</dd></div>
+            <div><dt>GPU</dt><dd id="confirmUserGpu">—</dd></div>
+            <div><dt>VRAM</dt><dd id="confirmUserVram">—</dd></div>
+            <div><dt>Free Disk</dt><dd id="confirmUserDisk">—</dd></div>
+          </dl>
+        </div>
+        <div class="nv-spec-card">
+          <span class="control-label">MODEL REQUIREMENT</span>
+          <dl class="nv-spec-list">
+            <div><dt>Model</dt><dd id="confirmReqModel">—</dd></div>
+            <div><dt>Download</dt><dd id="confirmReqSize">—</dd></div>
+            <div><dt>VRAM Needed</dt><dd id="confirmReqVram">—</dd></div>
+            <div><dt>RAM Needed</dt><dd id="confirmReqRam">—</dd></div>
+            <div><dt>Compute</dt><dd id="confirmReqGpu">—</dd></div>
+          </dl>
+        </div>
+      </div>
+      <div class="nv-confirm-actions">
+        <button id="confirmCancel" class="button button-subtle" type="button">Cancel</button>
+        <button id="confirmDownload" class="button button-primary" type="button">
+          <svg class="nv-dl-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>
+          <span>Confirm &amp; Download</span>
+        </button>
+      </div>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <div id="pointerFxLayer" class="pointer-fx-layer" aria-hidden="true">
+    <div id="pointerGlowAura" class="pointer-glow-aura"></div>
+  </div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

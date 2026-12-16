@@ -1,0 +1,1 @@
+Widget tests should be added when platform bridges are wired.

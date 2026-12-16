@@ -1,0 +1,56 @@
+# Secrets & local environment overrides (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+keystore.jks
+key.properties
+
+# Python, virtual environments & PyInstaller artifacts
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+packaging/dist/
+packaging/build/
+*.spec.bak
+
+# Local AI weights, caches & user runtime outputs
+models/
+!models/.gitkeep
+*.gguf
+*.safetensors
+*.onnx
+*.bin
+.alphacut_cache/
+backend/data/
+logs/
+*.log
+setup.log
+
+# Flutter & platform build artifacts
+flutter_app/build/
+flutter_app/.dart_tool/
+flutter_app/.flutter-plugins
+flutter_app/.flutter-plugins-dependencies
+*.apk
+*.aab
+*.ipa
+*.msix
+*.exe
+*.dmg
+*.app/
+*.zip
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini

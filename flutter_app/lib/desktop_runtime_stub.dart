@@ -5,3 +5,5 @@ Future<void> ensureEmbeddedBackendRunning({String host = '127.0.0.1', int port =
 void stopEmbeddedBackendIfOwned() {}
 
 Future<Uint8List?> readPlatformFileBytes(String? path) async => null;
+
+Future<String?> writePlatformFileBytes(String? path, Uint8List bytes, {String? requiredExt}) async => path;

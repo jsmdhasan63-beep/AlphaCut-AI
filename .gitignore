@@ -54,3 +54,7 @@ flutter_app/.flutter-plugins-dependencies
 .DS_Store
 Thumbs.db
 Desktop.ini
+*.md
+README*
+*.dll
+*.pth

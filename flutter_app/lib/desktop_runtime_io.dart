@@ -74,3 +74,18 @@ Future<Uint8List?> readPlatformFileBytes(String? path) async {
   } catch (_) {}
   return null;
 }
+
+Future<String?> writePlatformFileBytes(String? path, Uint8List bytes, {String? requiredExt}) async {
+  if (path == null || path.trim().isEmpty) return null;
+  var targetPath = path.trim();
+  if (requiredExt != null && requiredExt.isNotEmpty) {
+    final extLower = requiredExt.startsWith('.') ? requiredExt.toLowerCase() : '.' + requiredExt.toLowerCase();
+    if (!targetPath.toLowerCase().endsWith(extLower)) {
+      targetPath = '$targetPath$extLower';
+    }
+  }
+  final file = File(targetPath);
+  await file.parent.create(recursive: true);
+  await file.writeAsBytes(bytes, flush: true);
+  return file.path;
+}

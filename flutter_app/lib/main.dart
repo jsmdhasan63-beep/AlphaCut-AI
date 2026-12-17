@@ -1066,8 +1066,19 @@ class _StudioHomeState extends State<StudioHome> {
 
   Future<void> downloadImage() async {
     if (imageOutput == null) return showNotice('No processed PNG is available yet.');
-    final path = await FilePicker.platform.saveFile(fileName: 'alphacut-cutout.png', bytes: imageOutput!, type: FileType.custom, allowedExtensions: ['png']);
-    if (path != null && mounted) showNotice('PNG saved.');
+    final rawName = (imageFile?.name ?? '').trim();
+    final dotIdx = rawName.lastIndexOf('.');
+    final baseRaw = dotIdx > 0 ? rawName.substring(0, dotIdx) : rawName;
+    final cleanBase = baseRaw.replaceAll(RegExp(r'[^\w\-.]+'), '-').replaceAll(RegExp(r'-+' ), '-').replaceAll(RegExp(r'^[-.]+|[-.]+$'), '');
+    final defaultFileName = cleanBase.isEmpty ? 'alphacut-cutout.png' : 'alphacut-cutout-$cleanBase.png';
+    final path = await FilePicker.platform.saveFile(fileName: defaultFileName, bytes: imageOutput!, type: FileType.custom, allowedExtensions: ['png']);
+    if (path == null) return;
+    try {
+      final savedPath = await writePlatformFileBytes(path, imageOutput!, requiredExt: 'png');
+      if (mounted) showNotice(savedPath != null && savedPath.isNotEmpty ? 'PNG saved to $savedPath' : 'PNG saved.');
+    } catch (err) {
+      if (mounted) showNotice('Could not save PNG: $err');
+    }
   }
 
   Future<void> validateVideo() async {
@@ -1263,6 +1274,12 @@ class _StudioHomeState extends State<StudioHome> {
     final ext = isVideoOut ? 'mp4' : 'png';
     final path = await FilePicker.platform.saveFile(fileName: 'alphacut-ai-result.$ext', bytes: bytesToSave, type: FileType.custom, allowedExtensions: [ext]);
     if (path != null) {
+      try {
+        await writePlatformFileBytes(path, bytesToSave, requiredExt: ext);
+      } catch (err) {
+        if (mounted) showNotice('Could not write file: $err');
+        return;
+      }
       if (aiOutputFilename != null) {
         try {
           await http.post(_apiUri('/api/storage/downloaded'), body: {'identifier': aiOutputFilename!}).timeout(const Duration(seconds: 3));

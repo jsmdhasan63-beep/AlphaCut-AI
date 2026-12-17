@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' show ImageFilter, instantiateImageCodec;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -46,6 +46,8 @@ class _StudioHomeState extends State<StudioHome> {
   String videoBackdrop = 'Alpha';
   String imageAspect = 'Original';
   String videoAspect = 'Original';
+  String aiAspect = 'Original';
+  double? aiNaturalRatio;
   String provider = '';
   String imageEngine = '';
   String videoEngine = '';
@@ -71,16 +73,30 @@ class _StudioHomeState extends State<StudioHome> {
   String selectedTrack = 'V1';
   String? bridgeSessionId;
   List<String> bridgeTracks = List.generate(6, (i) => 'V${i + 1}');
+  Uint8List? imageBytes;
+  double? imageNaturalRatio;
   Uint8List? imageOutput;
+  PlatformFile? aiMediaFile;
+  String? aiMediaType;
+  Uint8List? aiMediaBytes;
+  String? aiMediaError;
+  Uint8List? primaryReferenceBytes;
   Uint8List? aiOutput;
   String? aiOutputFilename;
+  String aiOutputMediaType = 'image';
+  String? aiOutputUrl;
   bool videoValidated = false;
+  bool videoPlaying = false;
+  double? videoNaturalRatio;
+  Uint8List? videoPreviewFrameBytes;
   bool _promoVisible = true;
   int _promoSlide = 0;
   int nvInstalledCount = 0;
   bool nvBoltInstalled = false;
   bool nvVlInstalled = false;
   bool nvDownloading = false;
+  bool _nvDownloadWasRunning = false;
+  List<String> _nvDownloadingModels = const [];
   String? nvActiveModel;
   bool _nvStatusInitialized = false;
   Map<String, dynamic>? systemCapabilities;
@@ -237,7 +253,11 @@ class _StudioHomeState extends State<StudioHome> {
         final data = jsonDecode(resp.body) as Map<String, dynamic>;
         final boltNow = ((data['fast_model'] as Map<String, dynamic>?)?['weights_present'] as bool?) ?? false;
         final vlNow = ((data['better_model'] as Map<String, dynamic>?)?['weights_present'] as bool?) ?? false;
-        final runningNow = ((data['download_job'] as Map<String, dynamic>?)?['running'] as bool?) ?? false;
+        final dlJob = (data['download_job'] as Map<String, dynamic>?) ?? const {};
+        final runningNow = (dlJob['running'] as bool?) ?? false;
+        final targetsNow = ((dlJob['target_models'] as List?) ?? const []).map((e) => e.toString()).toList();
+        final dlError = dlJob['error'] as String?;
+        final wasRunning = _nvDownloadWasRunning;
         final activeNow = data['active_model'] as String?;
         String? newlyInstalled;
         if (_nvStatusInitialized) {
@@ -249,17 +269,22 @@ class _StudioHomeState extends State<StudioHome> {
           nvBoltInstalled = boltNow;
           nvVlInstalled = vlNow;
           nvDownloading = runningNow;
+          _nvDownloadWasRunning = runningNow;
+          _nvDownloadingModels = runningNow ? targetsNow : const [];
           nvActiveModel = activeNow;
           _nvStatusInitialized = true;
           if (data['capabilities'] is Map<String, dynamic>) {
             systemCapabilities = data['capabilities'] as Map<String, dynamic>;
           }
         });
+        if (wasRunning && !runningNow && dlError != null && dlError.isNotEmpty) {
+          showNotice(dlError);
+        }
         final triggerModel = newlyInstalled ?? (autoActivateOnNewInstall && !runningNow ? activeNow : null);
         if (triggerModel != null) {
           await _syncAvailableModels();
           _autoActivateNvidiaInUI(triggerModel);
-        } else if (newlyInstalled != null) {
+        } else if (wasRunning != runningNow || newlyInstalled != null) {
           await _syncAvailableModels();
         }
         if (runningNow && mounted) {
@@ -312,105 +337,109 @@ class _StudioHomeState extends State<StudioHome> {
         };
 
   Future<void> _openNvidiaConfirmDialog(String modelId) async {
-    unawaited(_fetchCapabilities());
+    StateSetter? refreshDialogState;
+    unawaited(_fetchCapabilities().then((_) => refreshDialogState?.call(() {})));
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) {
-        final caps = systemCapabilities ?? <String, dynamic>{};
-        final cpu = (caps['cpu'] as Map<String, dynamic>?) ?? <String, dynamic>{};
-        final gpu = (caps['gpu'] as Map<String, dynamic>?) ?? <String, dynamic>{};
-        final disk = (caps['disk'] as Map<String, dynamic>?) ?? <String, dynamic>{};
-        final models = (caps['models'] as Map<String, dynamic>?) ?? <String, dynamic>{};
-        final assessment = (models[modelId] as Map<String, dynamic>?) ?? _modelFallbackSpec(modelId);
-        final req = (assessment['requirements'] as Map<String, dynamic>?) ?? (_modelFallbackSpec(modelId)['requirements'] as Map<String, dynamic>);
-        final status = (assessment['match_status'] as String?) ?? 'partial_warning';
-        final Color badgeColor = status == 'compatible'
-            ? const Color(0xFF55E6A0)
-            : (status == 'incompatible' ? const Color(0xFFFF7A7A) : const Color(0xFFFFD28D));
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          refreshDialogState = setModalState;
+          final caps = systemCapabilities ?? <String, dynamic>{};
+          final cpu = (caps['cpu'] as Map<String, dynamic>?) ?? <String, dynamic>{};
+          final gpu = (caps['gpu'] as Map<String, dynamic>?) ?? <String, dynamic>{};
+          final disk = (caps['disk'] as Map<String, dynamic>?) ?? <String, dynamic>{};
+          final models = (caps['models'] as Map<String, dynamic>?) ?? <String, dynamic>{};
+          final assessment = (models[modelId] as Map<String, dynamic>?) ?? _modelFallbackSpec(modelId);
+          final req = (assessment['requirements'] as Map<String, dynamic>?) ?? (_modelFallbackSpec(modelId)['requirements'] as Map<String, dynamic>);
+          final status = (assessment['match_status'] as String?) ?? 'partial_warning';
+          final Color badgeColor = status == 'compatible'
+              ? const Color(0xFF55E6A0)
+              : (status == 'incompatible' ? const Color(0xFFFF7A7A) : const Color(0xFFFFD28D));
 
-        Widget specRow(String label, String value) => Padding(
-          padding: const EdgeInsets.symmetric(vertical: 3),
-          child: Row(children: [
-            Text(label, style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 11)),
-            const SizedBox(width: 10),
-            Expanded(child: Text(value, textAlign: TextAlign.right, style: StudioTheme.textStyle(fontSize: 11, fontWeight: FontWeight.w600))),
-          ]),
-        );
+          Widget specRow(String label, String value) => Padding(
+            padding: const EdgeInsets.symmetric(vertical: 3),
+            child: Row(children: [
+              Text(label, style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 11)),
+              const SizedBox(width: 10),
+              Expanded(child: Text(value, textAlign: TextAlign.right, style: StudioTheme.textStyle(fontSize: 11, fontWeight: FontWeight.w600))),
+            ]),
+          );
 
-        final cpuName = (cpu['name'] as String?) ?? 'Detected when backend runs';
-        final ramStr = cpu['total_ram_gb'] != null ? '${cpu['total_ram_gb']} GB (${cpu['available_ram_gb'] ?? '?'} GB free)' : 'Unknown';
-        final gpuName = gpu['name'] != null ? '${gpu['name']} (${gpu['vendor'] ?? ''})' : 'None / Shared graphics';
-        final vramStr = gpu['vram_gb'] != null ? '${gpu['vram_gb']} GB' : 'Shared / N/A';
-        final diskStr = disk['free_gib'] != null ? '${disk['free_gib']} GiB free' : 'Unknown';
+          final cpuName = (cpu['name'] as String?) ?? 'Detected when backend runs';
+          final ramStr = cpu['total_ram_gb'] != null ? '${cpu['total_ram_gb']} GB (${cpu['available_ram_gb'] ?? '?'} GB free)' : 'Unknown';
+          final gpuName = gpu['name'] != null ? '${gpu['name']} (${gpu['vendor'] ?? ''})' : 'None / Shared graphics';
+          final vramStr = gpu['vram_gb'] != null ? '${gpu['vram_gb']} GB' : 'Shared / N/A';
+          final diskStr = disk['free_gib'] != null ? '${disk['free_gib']} GiB free' : 'Unknown';
 
-        return Dialog(
-          backgroundColor: const Color(0xFF161616),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: Color(0xFF343434))),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Expanded(
+          return Dialog(
+            backgroundColor: const Color(0xFF161616),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: Color(0xFF343434))),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('HARDWARE CAPABILITY CHECK', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 9, fontWeight: FontWeight.w600, letterSpacing: 1.0)),
+                        const SizedBox(height: 4),
+                        Text('Download ${modelId.split('/').last}', style: StudioTheme.textStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                      ]),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(color: badgeColor.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(999), border: Border.all(color: badgeColor.withValues(alpha: 0.5))),
+                      child: Text((assessment['match_badge'] as String?) ?? 'Check Hardware', style: StudioTheme.textStyle(color: badgeColor, fontSize: 10, fontWeight: FontWeight.w700)),
+                    ),
+                  ]),
+                  const SizedBox(height: 10),
+                  Text((assessment['reason'] as String?) ?? '', style: StudioTheme.textStyle(color: const Color(0xFFB5B5B5), fontSize: 11, height: 1.4)),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(color: const Color(0xFF111111), borderRadius: BorderRadius.circular(10), border: const Border.fromBorderSide(BorderSide(color: Color(0xFF282828)))),
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text('HARDWARE CAPABILITY CHECK', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 9, fontWeight: FontWeight.w600, letterSpacing: 1.0)),
-                      const SizedBox(height: 4),
-                      Text('Download ${modelId.split('/').last}', style: StudioTheme.textStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                      Text('YOUR SYSTEM HARDWARE', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 9, fontWeight: FontWeight.w600, letterSpacing: 1.0)),
+                      const SizedBox(height: 6),
+                      specRow('CPU', cpuName),
+                      specRow('System RAM', ramStr),
+                      specRow('GPU', gpuName),
+                      specRow('VRAM', vramStr),
+                      specRow('Free Disk', diskStr),
                     ]),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(height: 10),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(color: badgeColor.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(999), border: Border.all(color: badgeColor.withValues(alpha: 0.5))),
-                    child: Text((assessment['match_badge'] as String?) ?? 'Check Hardware', style: StudioTheme.textStyle(color: badgeColor, fontSize: 10, fontWeight: FontWeight.w700)),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(color: const Color(0xFF111111), borderRadius: BorderRadius.circular(10), border: const Border.fromBorderSide(BorderSide(color: Color(0xFF282828)))),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('MODEL REQUIREMENT', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 9, fontWeight: FontWeight.w600, letterSpacing: 1.0)),
+                      const SizedBox(height: 6),
+                      specRow('Model', '${modelId.split('/').last} (${req['role']})'),
+                      specRow('Download', '~${req['download_gib']} GiB'),
+                      specRow('VRAM Needed', '${req['min_vram_gb']} GB min · ${req['recommended_vram_gb']} GB rec.'),
+                      specRow('RAM Needed', '${req['required_ram_gb']} GB RAM'),
+                      specRow('Compute', '${req['required_gpu']}'),
+                    ]),
                   ),
-                ]),
-                const SizedBox(height: 10),
-                Text((assessment['reason'] as String?) ?? '', style: StudioTheme.textStyle(color: const Color(0xFFB5B5B5), fontSize: 11, height: 1.4)),
-                const SizedBox(height: 14),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(color: const Color(0xFF111111), borderRadius: BorderRadius.circular(10), border: const Border.fromBorderSide(BorderSide(color: Color(0xFF282828)))),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('YOUR SYSTEM HARDWARE', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 9, fontWeight: FontWeight.w600, letterSpacing: 1.0)),
-                    const SizedBox(height: 6),
-                    specRow('CPU', cpuName),
-                    specRow('System RAM', ramStr),
-                    specRow('GPU', gpuName),
-                    specRow('VRAM', vramStr),
-                    specRow('Free Disk', diskStr),
+                  const SizedBox(height: 16),
+                  Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                    TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+                    const SizedBox(width: 8),
+                    FilledButton.icon(
+                      onPressed: () => Navigator.of(ctx).pop(true),
+                      icon: const Icon(Icons.download_outlined, size: 16),
+                      label: const Text('Confirm & Download'),
+                    ),
                   ]),
-                ),
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(color: const Color(0xFF111111), borderRadius: BorderRadius.circular(10), border: const Border.fromBorderSide(BorderSide(color: Color(0xFF282828)))),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('MODEL REQUIREMENT', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 9, fontWeight: FontWeight.w600, letterSpacing: 1.0)),
-                    const SizedBox(height: 6),
-                    specRow('Model', '${modelId.split('/').last} (${req['role']})'),
-                    specRow('Download', '~${req['download_gib']} GiB'),
-                    specRow('VRAM Needed', '${req['min_vram_gb']} GB min · ${req['recommended_vram_gb']} GB rec.'),
-                    specRow('RAM Needed', '${req['required_ram_gb']} GB RAM'),
-                    specRow('Compute', '${req['required_gpu']}'),
-                  ]),
-                ),
-                const SizedBox(height: 16),
-                Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-                  TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
-                  const SizedBox(width: 8),
-                  FilledButton.icon(
-                    onPressed: () => Navigator.of(ctx).pop(true),
-                    icon: const Icon(Icons.download_outlined, size: 16),
-                    label: const Text('Confirm & Download'),
-                  ),
                 ]),
-              ]),
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
     if (confirmed == true) {
       await _downloadNvidiaModel(modelId);
@@ -418,71 +447,77 @@ class _StudioHomeState extends State<StudioHome> {
   }
 
   Future<void> _openStudioMenu() async {
-    unawaited(_refreshNvidiaStatus());
+    StateSetter? refreshMenuState;
+    unawaited(_refreshNvidiaStatus().then((_) {
+      if (mounted) refreshMenuState?.call(() {});
+    }));
     await showDialog<void>(
       context: context,
-      builder: (ctx) {
-        final caps = systemCapabilities;
-        final cpu = (caps?['cpu'] as Map<String, dynamic>?) ?? const {};
-        final gpu = (caps?['gpu'] as Map<String, dynamic>?) ?? const {};
-        final hwLine = caps != null
-            ? '${cpu['name'] ?? 'CPU'} · ${cpu['total_ram_gb'] ?? '?'} GB RAM · ${gpu['name'] ?? 'No GPU'}'
-            : 'CPU / GPU hardware check runs on download confirmation.';
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setMenuState) {
+          refreshMenuState = setMenuState;
+          final caps = systemCapabilities;
+          final cpu = (caps?['cpu'] as Map<String, dynamic>?) ?? const {};
+          final gpu = (caps?['gpu'] as Map<String, dynamic>?) ?? const {};
+          final hwLine = caps != null
+              ? '${cpu['name'] ?? 'CPU'} · ${cpu['total_ram_gb'] ?? '?'} GB RAM · ${gpu['name'] ?? 'No GPU'}'
+              : 'CPU / GPU hardware check runs on download confirmation.';
 
-        return Dialog(
-          backgroundColor: const Color(0xFF161616),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: Color(0xFF343434))),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(18),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                Row(children: [
-                  Expanded(child: Text('Plugins & Offline Models', style: StudioTheme.textStyle(fontSize: 15, fontWeight: FontWeight.w700))),
-                  IconButton(onPressed: () => Navigator.of(ctx).pop(), icon: const Icon(Icons.close, size: 18), tooltip: 'Close menu'),
-                ]),
-                const SizedBox(height: 10),
-                Row(children: [
-                  Expanded(child: Text('Plugins', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.6))),
-                  Text(bridgeActive ? 'Connected' : 'Standalone', style: StudioTheme.textStyle(color: Theme.of(context).colorScheme.primary, fontSize: 10, fontWeight: FontWeight.w600)),
-                ]),
-                const SizedBox(height: 4),
-                Text('DaVinci Resolve · Premiere Pro · After Effects · CapCut', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 10)),
-                const SizedBox(height: 8),
-                if (bridgeActive)
-                  _bridgeControlsBar()
-                else
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(color: const Color(0xFF121212), borderRadius: BorderRadius.circular(8), border: const Border.fromBorderSide(BorderSide(color: Color(0xFF282828)))),
-                    child: Text('Launch from a supported NLE bridge to unlock V1–V6 tracks and timeline insertion.', style: StudioTheme.textStyle(color: const Color(0xFF8C8C8C), fontSize: 10)),
-                  ),
-                const Divider(height: 24, color: Color(0xFF2A2A2A)),
-                _nvidiaModelsCard(hwSummary: hwLine, onAfterAction: () => Navigator.of(ctx).pop()),
-                const Divider(height: 20, color: Color(0xFF2A2A2A)),
-                Row(children: [
-                  Expanded(
-                    child: Text(
-                      'App 0.3.0-beta · Keys preserved in AppData',
-                      style: StudioTheme.textStyle(color: const Color(0xFF8C8C8C), fontSize: 10),
+          return Dialog(
+            backgroundColor: const Color(0xFF161616),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: Color(0xFF343434))),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(18),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                  Row(children: [
+                    Expanded(child: Text('Plugins & Offline Models', style: StudioTheme.textStyle(fontSize: 15, fontWeight: FontWeight.w700))),
+                    IconButton(onPressed: () => Navigator.of(ctx).pop(), icon: const Icon(Icons.close, size: 18), tooltip: 'Close menu'),
+                  ]),
+                  const SizedBox(height: 10),
+                  Row(children: [
+                    Expanded(child: Text('Plugins', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.6))),
+                    Text(bridgeActive ? 'Connected' : 'Standalone', style: StudioTheme.textStyle(color: Theme.of(context).colorScheme.primary, fontSize: 10, fontWeight: FontWeight.w600)),
+                  ]),
+                  const SizedBox(height: 4),
+                  Text('DaVinci Resolve · Premiere Pro · After Effects · CapCut', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 10)),
+                  const SizedBox(height: 8),
+                  if (bridgeActive)
+                    _bridgeControlsBar()
+                  else
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(color: const Color(0xFF121212), borderRadius: BorderRadius.circular(8), border: const Border.fromBorderSide(BorderSide(color: Color(0xFF282828)))),
+                      child: Text('Launch from a supported NLE bridge to unlock V1–V6 tracks and timeline insertion.', style: StudioTheme.textStyle(color: const Color(0xFF8C8C8C), fontSize: 10)),
                     ),
-                  ),
-                  TextButton(
-                    onPressed: checkingUpdate
-                        ? null
-                        : () {
-                            Navigator.of(ctx).pop();
-                            _checkAppUpdate(showFeedback: true);
-                          },
-                    child: Text(checkingUpdate ? 'Checking…' : 'Check Updates', style: const TextStyle(fontSize: 10)),
-                  ),
+                  const Divider(height: 24, color: Color(0xFF2A2A2A)),
+                  _nvidiaModelsCard(hwSummary: hwLine, onAfterAction: () => Navigator.of(ctx).pop()),
+                  const Divider(height: 20, color: Color(0xFF2A2A2A)),
+                  Row(children: [
+                    Expanded(
+                      child: Text(
+                        'App 0.3.0-beta · Keys preserved in AppData',
+                        style: StudioTheme.textStyle(color: const Color(0xFF8C8C8C), fontSize: 10),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: checkingUpdate
+                          ? null
+                          : () {
+                              Navigator.of(ctx).pop();
+                              _checkAppUpdate(showFeedback: true);
+                            },
+                      child: Text(checkingUpdate ? 'Checking…' : 'Check Updates', style: const TextStyle(fontSize: 10)),
+                    ),
+                  ]),
                 ]),
-              ]),
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 
@@ -555,27 +590,367 @@ class _StudioHomeState extends State<StudioHome> {
 
   void showNotice(String message) => setState(() => notice = message);
 
+  static const Map<String, double> _aspectRatioMap = {
+    '1:1': 1.0,
+    '16:9': 16 / 9,
+    '9:16': 9 / 16,
+    '4:5': 4 / 5,
+    '5:4': 5 / 4,
+    '4:3': 4 / 3,
+    '3:4': 3 / 4,
+  };
+
+  String _detectNearestRatioLabel(double? ratio) {
+    if (ratio == null || ratio <= 0) return 'Original';
+    var best = 'Original';
+    var bestDiff = 0.08;
+    for (final entry in _aspectRatioMap.entries) {
+      final diff = (ratio - entry.value).abs() / entry.value;
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = entry.key;
+      }
+    }
+    return best;
+  }
+
+  Future<double?> _probeImageRatio(Uint8List bytes) async {
+    try {
+      final codec = await instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      final w = frame.image.width;
+      final h = frame.image.height;
+      frame.image.dispose();
+      codec.dispose();
+      return (w > 0 && h > 0) ? (w / h) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  double? _probeVideoRatio(Uint8List rawBytes, String filename) {
+    if (rawBytes.length < 8) return null;
+    final ext = filename.contains('.') ? filename.split('.').last.toLowerCase() : '';
+    final isIso = ext == 'mp4' || ext == 'mov' || ext.isEmpty;
+    if (isIso) {
+      var pos = 0;
+      while (pos + 4 <= rawBytes.length) {
+        final idx = _indexOfAscii(rawBytes, 'tkhd', pos);
+        if (idx < 0) break;
+        final payload = idx + 4;
+        if (payload < rawBytes.length) {
+          final version = rawBytes[payload];
+          final dimOff = payload + (version == 1 ? 88 : 76);
+          if (dimOff + 8 <= rawBytes.length) {
+            final wFp = (rawBytes[dimOff] << 24) | (rawBytes[dimOff + 1] << 16) | (rawBytes[dimOff + 2] << 8) | rawBytes[dimOff + 3];
+            final hFp = (rawBytes[dimOff + 4] << 24) | (rawBytes[dimOff + 5] << 16) | (rawBytes[dimOff + 6] << 8) | rawBytes[dimOff + 7];
+            final w = wFp >> 16;
+            final h = hFp >> 16;
+            if (w >= 16 && w <= 16384 && h >= 16 && h <= 16384) {
+              return w / h;
+            }
+          }
+        }
+        pos = idx + 4;
+      }
+    }
+    if (ext == 'webm' || (rawBytes.length >= 4 && rawBytes[0] == 0x1A && rawBytes[1] == 0x45 && rawBytes[2] == 0xDF && rawBytes[3] == 0xA3)) {
+      for (var i = 0; i + 4 < rawBytes.length; i++) {
+        if (rawBytes[i] != 0xB0) continue;
+        final szB = rawBytes[i + 1];
+        if (szB >= 0x81 && szB <= 0x84) {
+          final nBytes = szB & 0x7F;
+          final wEnd = i + 2 + nBytes;
+          if (wEnd + 3 <= rawBytes.length && rawBytes[wEnd] == 0xBA) {
+            final hSz = rawBytes[wEnd + 1];
+            if (hSz >= 0x81 && hSz <= 0x84) {
+              final hN = hSz & 0x7F;
+              final hEnd = wEnd + 2 + hN;
+              if (hEnd <= rawBytes.length) {
+                var w = 0;
+                for (var j = i + 2; j < wEnd; j++) {
+                  w = (w << 8) | rawBytes[j];
+                }
+                var h = 0;
+                for (var j = wEnd + 2; j < hEnd; j++) {
+                  h = (h << 8) | rawBytes[j];
+                }
+                if (w >= 16 && w <= 16384 && h >= 16 && h <= 16384) {
+                  return w / h;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  int _indexOfAscii(Uint8List bytes, String tag, int start) {
+    final codeUnits = tag.codeUnits;
+    final limit = bytes.length - codeUnits.length;
+    for (var i = start; i <= limit; i++) {
+      var match = true;
+      for (var j = 0; j < codeUnits.length; j++) {
+        if (bytes[i + j] != codeUnits[j]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return i;
+    }
+    return -1;
+  }
+
+  String _extractErrorMessage(http.Response response, String fallback) {
+    final raw = response.body.trim();
+    if (raw.isEmpty) return '$fallback (HTTP ${response.statusCode})';
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic> && decoded['detail'] != null) {
+        return decoded['detail'].toString();
+      }
+    } catch (_) {
+      // Backend may return plain text or HTML on unexpected server errors.
+    }
+    return raw.length > 240 ? '${raw.substring(0, 240)}…' : raw;
+  }
+
+  String _formatRequestError(Object error) {
+    if (error is TimeoutException) {
+      return 'Request timed out — the backend or AI provider took too long to respond.';
+    }
+    final raw = error.toString().replaceFirst('Exception: ', '');
+    if (raw.contains('SocketException') || raw.contains('Connection refused') || raw.contains('Failed host lookup')) {
+      return 'Cannot reach local AlphaCut backend ($_apiHost:49152). Ensure the backend is running.';
+    }
+    return raw;
+  }
+
   Future<void> pickImage() async {
     final result = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['png', 'jpg', 'jpeg', 'webp'], withData: true);
     if (result == null || result.files.isEmpty) return;
     final file = result.files.first;
     if (file.size > 25 * 1024 * 1024) return showNotice('Image must be 25 MB or smaller.');
-    setState(() { imageFile = file; imageOutput = null; notice = 'Image selected and ready for local ONNX processing.'; });
+    final bytes = await _resolveFileBytes(file);
+    final ratio = bytes != null ? await _probeImageRatio(bytes) : null;
+    final detectedAspect = _detectNearestRatioLabel(ratio);
+    if (!mounted) return;
+    setState(() {
+      imageFile = file;
+      imageBytes = bytes;
+      imageNaturalRatio = ratio;
+      imageAspect = detectedAspect;
+      imageOutput = null;
+      notice = detectedAspect == 'Original'
+          ? 'Image selected and ready for local ONNX processing.'
+          : 'Image selected ($detectedAspect detected) and ready for local ONNX processing.';
+    });
   }
 
   Future<void> pickVideo() async {
     final result = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['mp4', 'mov', 'webm'], withData: true);
     if (result == null || result.files.isEmpty) return;
     final file = result.files.first;
-    if (file.size >= 50 * 1024 * 1024) { setState(() { videoFile = null; videoValidated = false; notice = 'Video must be smaller than 50 MB. Files at exactly 50 MB are rejected.'; }); return; }
-    setState(() { videoFile = file; videoValidated = false; notice = 'Video selected and below the strict 50 MB limit.'; });
+    if (file.size >= 50 * 1024 * 1024) {
+      setState(() {
+        videoFile = null;
+        videoNaturalRatio = null;
+        videoAspect = 'Original';
+        videoPreviewFrameBytes = null;
+        videoValidated = false;
+        videoPlaying = false;
+        notice = 'Video must be smaller than 50 MB. Files at exactly 50 MB are rejected.';
+      });
+      return;
+    }
+    final bytes = await _resolveFileBytes(file);
+    final probedRatio = bytes != null ? _probeVideoRatio(bytes, file.name) : null;
+    final detectedAspect = _detectNearestRatioLabel(probedRatio);
+    if (!mounted) return;
+    setState(() {
+      videoFile = file;
+      videoNaturalRatio = probedRatio;
+      videoAspect = detectedAspect;
+      videoPreviewFrameBytes = null;
+      videoValidated = false;
+      videoPlaying = false;
+      notice = detectedAspect == 'Original'
+          ? 'Video selected and below the strict 50 MB limit.'
+          : 'Video selected ($detectedAspect detected) and ready to validate.';
+    });
+  }
+
+  Future<void> pickAiMedia() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['png', 'jpg', 'jpeg', 'webp', 'mp4', 'mov', 'webm'],
+      withData: true,
+    );
+    if (result == null || result.files.isEmpty) return;
+    final file = result.files.first;
+    final ext = file.name.contains('.') ? file.name.split('.').last.toLowerCase() : '';
+    const imgExts = {'png', 'jpg', 'jpeg', 'webp'};
+    const vidExts = {'mp4', 'mov', 'webm'};
+    if (!imgExts.contains(ext) && !vidExts.contains(ext)) {
+      const msg = 'Unsupported file type. Choose PNG, JPG, JPEG, WEBP, MP4, MOV, or WEBM.';
+      setState(() { aiMediaError = msg; notice = msg; });
+      return;
+    }
+    final isVid = vidExts.contains(ext);
+    if (isVid && file.size >= 50 * 1024 * 1024) {
+      const msg = 'Video must be smaller than 50 MB. Files at exactly 50 MB are rejected.';
+      setState(() { aiMediaError = msg; notice = msg; });
+      return;
+    }
+    if (!isVid && file.size > 25 * 1024 * 1024) {
+      const msg = 'Imported image must be 25 MB or smaller.';
+      setState(() { aiMediaError = msg; notice = msg; });
+      return;
+    }
+    final bytes = await _resolveFileBytes(file);
+    if (bytes == null || bytes.isEmpty) {
+      const msg = 'Imported file could not be read. Please choose it again.';
+      setState(() { aiMediaError = msg; notice = msg; });
+      return;
+    }
+    if (!isVid) {
+      final ratio = await _probeImageRatio(bytes);
+      if (ratio == null) {
+        const msg = 'Selected image could not be decoded as PNG, JPG, or WEBP.';
+        if (mounted) setState(() { aiMediaError = msg; notice = msg; });
+        return;
+      }
+      final detected = _detectNearestRatioLabel(ratio);
+      if (!mounted) return;
+      setState(() {
+        aiMediaFile = file;
+        aiMediaType = 'image';
+        aiMediaBytes = bytes;
+        aiMediaError = null;
+        aiOutput = null;
+        aiOutputUrl = null;
+        aiNaturalRatio = ratio;
+        aiAspect = detected;
+        notice = detected == 'Original'
+            ? 'Image imported into AI Mode.'
+            : 'Image imported into AI Mode ($detected detected).';
+      });
+      return;
+    }
+
+    final headerRatio = _probeVideoRatio(bytes, file.name);
+    final headerDetected = _detectNearestRatioLabel(headerRatio);
+    if (!mounted) return;
+    setState(() {
+      aiMediaFile = file;
+      aiMediaType = 'video';
+      aiMediaBytes = null;
+      aiMediaError = null;
+      aiOutput = null;
+      aiOutputUrl = null;
+      aiNaturalRatio = headerRatio;
+      aiAspect = headerDetected;
+      isProcessing = true;
+      activeLoadingWorkspace = 2;
+      notice = 'Analyzing imported video aspect ratio…';
+    });
+    try {
+      final request = http.MultipartRequest('POST', _apiUri('/api/video/validate'));
+      request.fields['quality'] = aiQuality;
+      request.fields['aspect_ratio'] = aiAspect;
+      request.files.add(http.MultipartFile.fromBytes('file', bytes, filename: file.name));
+      final streamed = await request.send().timeout(const Duration(minutes: 2));
+      final response = await http.Response.fromStream(streamed);
+      if (response.statusCode != 200) throw Exception(_extractErrorMessage(response, 'Video import failed'));
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      Uint8List? frameBytes;
+      final previewPath = data['preview_url'] as String?;
+      if (previewPath != null && previewPath.isNotEmpty) {
+        final frameResp = await http.get(_apiUri(previewPath).replace(queryParameters: {'preview': '1'})).timeout(const Duration(seconds: 30));
+        if (frameResp.statusCode == 200 && frameResp.bodyBytes.isNotEmpty) {
+          frameBytes = frameResp.bodyBytes;
+        }
+      }
+      final rawW = data['width'];
+      final rawH = data['height'];
+      double? ratio = headerRatio;
+      if (rawW is num && rawH is num && rawH > 0) {
+        ratio = rawW.toDouble() / rawH.toDouble();
+      } else if (frameBytes != null) {
+        ratio = await _probeImageRatio(frameBytes);
+      }
+      final detected = (data['detected_aspect_ratio'] as String?) ?? _detectNearestRatioLabel(ratio);
+      if (!mounted) return;
+      setState(() {
+        aiMediaBytes = frameBytes;
+        aiMediaError = null;
+        aiNaturalRatio = ratio;
+        aiAspect = detected;
+        notice = detected == 'Original'
+            ? 'Video imported into AI Mode (${file.name}).'
+            : 'Video imported into AI Mode ($detected detected).';
+      });
+    } catch (error) {
+      if (mounted) {
+        final errMsg = 'Video import failed: ${_formatRequestError(error)}';
+        setState(() {
+          aiMediaError = errMsg;
+          aiMediaFile = null;
+          aiMediaType = null;
+          aiMediaBytes = null;
+          aiNaturalRatio = null;
+          aiAspect = 'Original';
+          notice = errMsg;
+        });
+      }
+    } finally {
+      if (mounted) setState(() { isProcessing = false; activeLoadingWorkspace = -1; });
+    }
+  }
+
+  Future<void> _clearAiMedia() async {
+    double? refRatio;
+    String refAspect = 'Original';
+    if (references.isNotEmpty && primaryReferenceBytes != null) {
+      refRatio = await _probeImageRatio(primaryReferenceBytes!);
+      refAspect = _detectNearestRatioLabel(refRatio);
+    }
+    if (!mounted) return;
+    setState(() {
+      aiMediaFile = null;
+      aiMediaType = null;
+      aiMediaBytes = null;
+      aiMediaError = null;
+      aiNaturalRatio = refRatio;
+      aiAspect = refAspect;
+      notice = 'Imported AI media removed.';
+    });
   }
 
   Future<void> pickReferences() async {
     final result = await FilePicker.platform.pickFiles(type: FileType.image, allowMultiple: true, withData: true);
     if (result == null) return;
     if (result.files.length > 4) return showNotice('Select up to four reference images.');
-    setState(() { references = result.files; notice = '${references.length} reference image(s) selected.'; });
+    final firstBytes = result.files.isNotEmpty ? await _resolveFileBytes(result.files.first) : null;
+    final ratio = firstBytes != null ? await _probeImageRatio(firstBytes) : null;
+    final detectedAspect = _detectNearestRatioLabel(ratio);
+    if (!mounted) return;
+    setState(() {
+      references = result.files;
+      primaryReferenceBytes = firstBytes;
+      aiNaturalRatio = ratio;
+      aiAspect = detectedAspect;
+      notice = detectedAspect == 'Original'
+          ? '${references.length} reference image(s) selected.'
+          : '${references.length} reference image(s) selected ($detectedAspect detected).';
+    });
+  }
+
+  Future<Uint8List?> _resolveFileBytes(PlatformFile file) async {
+    if (file.bytes != null && file.bytes!.isNotEmpty) return file.bytes;
+    return readPlatformFileBytes(file.path);
   }
 
   String get _apiHost => defaultTargetPlatform == TargetPlatform.android ? '10.0.2.2' : '127.0.0.1';
@@ -583,8 +958,9 @@ class _StudioHomeState extends State<StudioHome> {
 
   Future<void> processImage() async {
     if (imageFile == null) return showNotice('Choose an image first.');
-    final bytes = imageFile!.bytes;
+    final bytes = imageBytes ?? await _resolveFileBytes(imageFile!);
     if (bytes == null || bytes.isEmpty) return showNotice('The selected image could not be read. Please choose it again.');
+    imageNaturalRatio ??= await _probeImageRatio(bytes);
     setState(() {
       isProcessing = true;
       activeLoadingWorkspace = 0;
@@ -595,22 +971,33 @@ class _StudioHomeState extends State<StudioHome> {
       final request = http.MultipartRequest('POST', _apiUri('/api/cutout'));
       request.fields['quality'] = imageQuality;
       request.fields['backdrop'] = imageBackdrop;
+      request.fields['aspect_ratio'] = imageAspect;
       request.fields['engine'] = selEngine.isNotEmpty ? selEngine : (imageQuality == 'Fast' ? 'Groq' : 'Bria');
       if (selSub.isNotEmpty) request.fields['sub_model'] = selSub;
-      request.files.add(http.MultipartFile.fromBytes('file', bytes, filename: imageFile!.name));
+      final safeName = imageFile!.name.trim().isNotEmpty ? imageFile!.name.trim() : 'upload.png';
+      request.files.add(http.MultipartFile.fromBytes('file', bytes, filename: safeName));
       final streamed = await request.send().timeout(const Duration(minutes: 5));
       final response = await http.Response.fromStream(streamed);
       if (response.statusCode != 200) {
-        final detail = (jsonDecode(response.body) as Map<String, dynamic>)['detail'];
-        throw Exception(detail ?? 'Cutout failed (${response.statusCode}).');
+        throw Exception(_extractErrorMessage(response, 'Cutout failed'));
       }
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       final download = await http.get(_apiUri(data['download'] as String)).timeout(const Duration(minutes: 2));
-      if (download.statusCode != 200) throw Exception('Could not retrieve the processed PNG.');
+      if (download.statusCode != 200) throw Exception('Could not retrieve the processed PNG (HTTP ${download.statusCode}).');
       if (!mounted) return;
-      final tier = (data['meta'] as Map<String, dynamic>?)?['tier'];
+      final meta = data['meta'] as Map<String, dynamic>?;
+      final tier = meta?['tier'];
+      final detectedRatio = meta?['detected_aspect_ratio']?.toString();
+      final metaW = meta?['width'];
+      final metaH = meta?['height'];
       setState(() {
         imageOutput = download.bodyBytes;
+        if (imageNaturalRatio == null && metaW is num && metaH is num && metaH > 0) {
+          imageNaturalRatio = metaW.toDouble() / metaH.toDouble();
+        }
+        if (imageAspect == 'Original' && detectedRatio != null && detectedRatio.isNotEmpty && detectedRatio != 'Original') {
+          imageAspect = detectedRatio;
+        }
         imageRevealTick++;
         notice = imageQuality == 'Upscale / Clean'
             ? 'Upscale / Clean completed${tier != null ? ' ($tier)' : ''}.'
@@ -618,8 +1005,63 @@ class _StudioHomeState extends State<StudioHome> {
       });
       unawaited(_syncAvailableModels());
     } catch (error) {
-      if (mounted) showNotice('Image processing failed: $error');
+      if (mounted) showNotice('Image processing failed: ${_formatRequestError(error)}');
     } finally { if (mounted) setState(() { isProcessing = false; activeLoadingWorkspace = -1; }); }
+  }
+
+  Future<void> upscaleImage() async {
+    if (imageFile == null) return showNotice('Choose an image first.');
+    final bytes = imageBytes ?? await _resolveFileBytes(imageFile!);
+    if (bytes == null || bytes.isEmpty) return showNotice('The selected image could not be read. Please choose it again.');
+    imageNaturalRatio ??= await _probeImageRatio(bytes);
+    setState(() {
+      isProcessing = true;
+      activeLoadingWorkspace = 0;
+      notice = 'Running Upscale / Clean enhancement…';
+    });
+    final (selEngine, selSub) = _currentSelectionFor('image', imageQuality);
+    try {
+      final request = http.MultipartRequest('POST', _apiUri('/api/enhance'));
+      request.fields['provider'] = selEngine.isNotEmpty ? selEngine : 'Auto';
+      request.fields['mode'] = imageQuality == 'Better' ? 'Better' : 'Fast';
+      request.fields['aspect_ratio'] = imageAspect;
+      request.fields['backdrop'] = imageBackdrop;
+      request.fields['upscale_factor'] = '2.0';
+      request.fields['preserve_alpha'] = 'true';
+      if (selSub.isNotEmpty) request.fields['sub_model'] = selSub;
+      final safeName = imageFile!.name.trim().isNotEmpty ? imageFile!.name.trim() : 'upload.png';
+      request.files.add(http.MultipartFile.fromBytes('file', bytes, filename: safeName));
+      final streamed = await request.send().timeout(const Duration(minutes: 5));
+      final response = await http.Response.fromStream(streamed);
+      if (response.statusCode != 200) {
+        throw Exception(_extractErrorMessage(response, 'Upscale / Clean failed'));
+      }
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final dlPath = (data['download'] ?? data['image_url']) as String?;
+      if (dlPath == null || dlPath.isEmpty) throw Exception('Upscale / Clean returned no output file.');
+      final download = await http.get(_apiUri(dlPath).replace(queryParameters: {'preview': '1'})).timeout(const Duration(minutes: 2));
+      if (download.statusCode != 200) throw Exception('Could not retrieve the upscaled PNG (HTTP ${download.statusCode}).');
+      if (!mounted) return;
+      final respRatio = (data['aspect_ratio'] as String?) ?? (data['detected_aspect_ratio'] as String?);
+      final rawW = data['width'];
+      final rawH = data['height'];
+      setState(() {
+        imageOutput = download.bodyBytes;
+        if (imageNaturalRatio == null && rawW is num && rawH is num && rawH > 0) {
+          imageNaturalRatio = rawW.toDouble() / rawH.toDouble();
+        }
+        if (imageAspect == 'Original' && respRatio != null && respRatio.isNotEmpty && respRatio != 'Original') {
+          imageAspect = respRatio;
+        }
+        imageRevealTick++;
+        notice = (data['status'] as String?) ?? 'Upscale / Clean completed.';
+      });
+      unawaited(_syncAvailableModels());
+    } catch (error) {
+      if (mounted) showNotice('Upscale / Clean failed: ${_formatRequestError(error)}');
+    } finally {
+      if (mounted) setState(() { isProcessing = false; activeLoadingWorkspace = -1; });
+    }
   }
 
   Future<void> downloadImage() async {
@@ -631,33 +1073,85 @@ class _StudioHomeState extends State<StudioHome> {
   Future<void> validateVideo() async {
     if (videoFile == null) return showNotice('Choose a video smaller than 50 MB.');
     if (videoFile!.size >= 50 * 1024 * 1024) return showNotice('Video must be smaller than 50 MB.');
-    final bytes = videoFile!.bytes;
+    final bytes = await _resolveFileBytes(videoFile!);
     if (bytes == null || bytes.isEmpty) return showNotice('The selected video could not be read. Please choose it again.');
     setState(() { isProcessing = true; activeLoadingWorkspace = 1; notice = 'Validating video…'; });
     final (selEngine, selSub) = _currentSelectionFor('video', videoQuality);
     try {
       final request = http.MultipartRequest('POST', _apiUri('/api/video/validate'));
       request.fields['quality'] = videoQuality;
+      request.fields['aspect_ratio'] = videoAspect;
       request.fields['engine'] = selEngine.isNotEmpty ? selEngine : (videoQuality == 'Fast' ? 'Groq' : 'Bria');
       if (selSub.isNotEmpty) request.fields['sub_model'] = selSub;
       request.files.add(http.MultipartFile.fromBytes('file', bytes, filename: videoFile!.name));
       final streamed = await request.send().timeout(const Duration(minutes: 2));
       final response = await http.Response.fromStream(streamed);
+      if (response.statusCode != 200) throw Exception(_extractErrorMessage(response, 'Video validation failed'));
       final data = jsonDecode(response.body) as Map<String, dynamic>;
-      if (response.statusCode != 200) throw Exception(data['detail'] ?? 'Video validation failed.');
-      if (mounted) setState(() { videoValidated = true; videoRevealTick++; notice = (data['message'] as String?) ?? 'Video validated.'; });
-    } catch (error) { if (mounted) showNotice('Video validation failed: $error'); }
+      Uint8List? frameBytes;
+      final previewPath = data['preview_url'] as String?;
+      if (previewPath != null && previewPath.isNotEmpty) {
+        final frameResp = await http.get(_apiUri(previewPath).replace(queryParameters: {'preview': '1'})).timeout(const Duration(seconds: 30));
+        if (frameResp.statusCode == 200 && frameResp.bodyBytes.isNotEmpty) {
+          frameBytes = frameResp.bodyBytes;
+        }
+      }
+      final rawW = data['width'];
+      final rawH = data['height'];
+      double? ratio;
+      if (rawW is num && rawH is num && rawH > 0) {
+        ratio = rawW.toDouble() / rawH.toDouble();
+      } else if (frameBytes != null) {
+        ratio = await _probeImageRatio(frameBytes);
+      }
+      final detected = (data['detected_aspect_ratio'] as String?) ?? _detectNearestRatioLabel(ratio);
+      if (mounted) {
+        setState(() {
+          videoValidated = true;
+          if (frameBytes != null) videoPreviewFrameBytes = frameBytes;
+          if (ratio != null) videoNaturalRatio = ratio;
+          if (videoAspect == 'Original' && detected != 'Original') videoAspect = detected;
+          videoRevealTick++;
+          notice = (data['message'] as String?) ?? 'Video validated.';
+        });
+      }
+    } catch (error) { if (mounted) showNotice('Video validation failed: ${_formatRequestError(error)}'); }
     finally { if (mounted) setState(() { isProcessing = false; activeLoadingWorkspace = -1; }); }
+  }
+
+  (int, int) _aiTargetDimensions(String aspect, double? naturalRatio) {
+    const dimMap = <String, (int, int)>{
+      '1:1': (1024, 1024),
+      '16:9': (1344, 768),
+      '9:16': (768, 1344),
+      '4:5': (896, 1120),
+      '5:4': (1120, 896),
+      '4:3': (1152, 864),
+      '3:4': (864, 1152),
+    };
+    final effective = aspect == 'Original' ? _detectNearestRatioLabel(naturalRatio) : aspect;
+    if (dimMap.containsKey(effective)) return dimMap[effective]!;
+    if (naturalRatio != null && naturalRatio > 0) {
+      if (naturalRatio >= 1.0) {
+        final h = (1024.0 / naturalRatio).round().clamp(512, 1344);
+        return (1024, (h ~/ 8) * 8);
+      }
+      final w = (1024.0 * naturalRatio).round().clamp(512, 1344);
+      return ((w ~/ 8) * 8, 1024);
+    }
+    return (1024, 1024);
   }
 
   Future<void> runAI() async {
     final prompt = promptController.text.trim();
     final isEnhance = selectedTool == 'Upscale & Enhance';
-    if (prompt.isEmpty && references.isEmpty) return showNotice('Enter a creative direction or upload a reference image first.');
+    if (prompt.isEmpty && aiMediaFile == null && references.isEmpty) return showNotice('Enter a creative direction or import an image/video first.');
     if (references.length > 4) return showNotice('Use up to four reference images.');
     final (selProv, selSub) = _currentSelectionFor('ai', aiQuality);
     final chosenProv = selProv.isNotEmpty ? selProv : 'Auto';
     final targetDefault = aiQuality == 'Better' ? 'Bria AI' : 'Groq';
+    final effectiveAspect = aiAspect == 'Original' ? _detectNearestRatioLabel(aiNaturalRatio) : aiAspect;
+    final (targetW, targetH) = _aiTargetDimensions(effectiveAspect, aiNaturalRatio);
     setState(() {
       isProcessing = true;
       activeLoadingWorkspace = 2;
@@ -670,41 +1164,104 @@ class _StudioHomeState extends State<StudioHome> {
       final fullPrompt = prompt.isEmpty
           ? (isEnhance ? 'Workflow: $selectedTool. Enhance detail clarity cleanly.' : 'Workflow: $selectedTool. Cutout and refine subject cleanly.')
           : '$prompt\nWorkflow: $selectedTool. Camera: $camera. Look: $look.';
-      request.fields.addAll({'provider': chosenProv, 'mode': aiQuality, 'workflow': selectedTool, 'look': look, 'prompt': fullPrompt});
+      request.fields.addAll({
+        'provider': chosenProv,
+        'mode': aiQuality,
+        'workflow': selectedTool,
+        'look': look,
+        'aspect_ratio': effectiveAspect,
+        'width': '$targetW',
+        'height': '$targetH',
+        'prompt': fullPrompt,
+      });
       if (selSub.isNotEmpty) request.fields['sub_model'] = selSub;
+      if (aiMediaFile != null) {
+        final mediaBytes = await _resolveFileBytes(aiMediaFile!);
+        if (mediaBytes == null) throw Exception('Imported media file could not be read.');
+        request.files.add(http.MultipartFile.fromBytes('media', mediaBytes, filename: aiMediaFile!.name));
+      }
       for (final ref in references) {
-        final bytes = ref.bytes;
+        final bytes = await _resolveFileBytes(ref);
         if (bytes == null) throw Exception('A reference image could not be read.');
         request.files.add(http.MultipartFile.fromBytes('references', bytes, filename: ref.name));
       }
       final streamed = await request.send().timeout(const Duration(minutes: 3));
       final response = await http.Response.fromStream(streamed);
+      if (response.statusCode != 200) throw Exception(_extractErrorMessage(response, 'AI provider unavailable'));
       final data = jsonDecode(response.body) as Map<String, dynamic>;
-      if (response.statusCode != 200) throw Exception(data['detail'] ?? 'AI provider unavailable.');
       Uint8List? downloadedBytes;
-      final dlPath = data['download'] as String?;
-      if (dlPath != null && dlPath.startsWith('/')) {
-        final previewUri = _apiUri(dlPath).replace(queryParameters: {'preview': '1'});
+      final dlPath = (data['download'] ?? data['image_url'] ?? data['video_url'] ?? data['url']) as String?;
+      final isVideoOut = data['video_url'] != null ||
+          (dlPath != null && RegExp(r'\.(mp4|mov|webm)(\?|$)', caseSensitive: false).hasMatch(dlPath));
+      if (dlPath != null && dlPath.isNotEmpty && !isVideoOut) {
+        final previewUri = dlPath.startsWith('/')
+            ? _apiUri(dlPath).replace(queryParameters: {'preview': '1'})
+            : Uri.tryParse(dlPath);
+        if (previewUri == null) throw Exception('Invalid AI output URL returned by server.');
         final dlResp = await http.get(previewUri).timeout(const Duration(minutes: 2));
-        if (dlResp.statusCode == 200) downloadedBytes = dlResp.bodyBytes;
+        if (dlResp.statusCode != 200) {
+          throw Exception('Generated AI image could not be loaded (HTTP ${dlResp.statusCode}).');
+        }
+        final ct = (dlResp.headers['content-type'] ?? '').toLowerCase();
+        if (ct.startsWith('text/html') || dlResp.bodyBytes.isEmpty) {
+          throw Exception('Generated AI output returned unreadable data.');
+        }
+        if (!ct.startsWith('video/')) {
+          downloadedBytes = dlResp.bodyBytes;
+        }
       }
+      double? outRatio;
+      final rawOutW = data['width'];
+      final rawOutH = data['height'];
+      if (rawOutW is num && rawOutH is num && rawOutH > 0) {
+        outRatio = rawOutW.toDouble() / rawOutH.toDouble();
+      } else if (downloadedBytes != null) {
+        outRatio = await _probeImageRatio(downloadedBytes);
+      }
+      final serverRatioLabel = (data['aspect_ratio'] as String?) ?? (data['detected_aspect_ratio'] as String?);
       if (mounted) {
         setState(() {
+          aiOutputUrl = dlPath;
+          aiOutputFilename = data['filename'] as String?;
+          aiOutputMediaType = isVideoOut ? 'video' : 'image';
+          if (outRatio != null) {
+            aiNaturalRatio = outRatio;
+            if (aiAspect == 'Original') {
+              aiAspect = (serverRatioLabel != null && serverRatioLabel != 'Original')
+                  ? serverRatioLabel
+                  : _detectNearestRatioLabel(outRatio);
+            }
+          }
           if (downloadedBytes != null) {
             aiOutput = downloadedBytes;
-            aiOutputFilename = data['filename'] as String?;
             aiRevealTick++;
+          } else if (isVideoOut) {
+            aiOutput = null;
           }
           notice = (data['status'] as String?) ?? 'AI request completed.';
         });
       }
-    } catch (error) { if (mounted) showNotice('$error'); }
+    } catch (error) { if (mounted) showNotice(_formatRequestError(error)); }
     finally { if (mounted) setState(() { isProcessing = false; activeLoadingWorkspace = -1; }); }
   }
 
   Future<void> downloadAI() async {
-    if (aiOutput == null) return showNotice('No AI output is available yet.');
-    final path = await FilePicker.platform.saveFile(fileName: 'alphacut-ai-result.png', bytes: aiOutput!, type: FileType.custom, allowedExtensions: ['png']);
+    Uint8List? bytesToSave = aiOutput;
+    final isVideoOut = aiOutputMediaType == 'video';
+    if (bytesToSave == null && aiOutputUrl != null && aiOutputUrl!.isNotEmpty) {
+      try {
+        final uri = aiOutputUrl!.startsWith('/') ? _apiUri(aiOutputUrl!) : Uri.parse(aiOutputUrl!);
+        final resp = await http.get(uri).timeout(const Duration(minutes: 2));
+        if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
+          bytesToSave = resp.bodyBytes;
+        }
+      } catch (err) {
+        return showNotice('Could not download AI output: ${_formatRequestError(err)}');
+      }
+    }
+    if (bytesToSave == null) return showNotice('No AI output is available yet.');
+    final ext = isVideoOut ? 'mp4' : 'png';
+    final path = await FilePicker.platform.saveFile(fileName: 'alphacut-ai-result.$ext', bytes: bytesToSave, type: FileType.custom, allowedExtensions: [ext]);
     if (path != null) {
       if (aiOutputFilename != null) {
         try {
@@ -994,7 +1551,11 @@ class _StudioHomeState extends State<StudioHome> {
   List<Map<String, dynamic>> _availableProvidersFor(String section, String quality) {
     final raw = availableModelsData?['sections']?[section]?[quality]?['providers'];
     if (raw is! List) return const [];
-    return raw.whereType<Map<String, dynamic>>().where((p) => internetConnected || p['source'] == 'local').toList();
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .where((p) => internetConnected || p['source'] == 'local')
+        .where((p) => (section == 'ai' && quality == 'Better') || (p['id'] != 'OpenRouter' && p['mode_tier'] != 'Better' && p['ai_mode_only'] != true))
+        .toList();
   }
 
   Map<String, dynamic>? _resolveSelectedProvider(String section, String quality, String currentId) {
@@ -1050,15 +1611,152 @@ class _StudioHomeState extends State<StudioHome> {
     });
   }
 
+  static const List<Map<String, dynamic>> _defaultManifestModels = [
+    {
+      'id': 'nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B',
+      'label': 'NVIDIA-Nemotron-3.5-Bolt-E4B',
+      'role': 'Fast · Local Single-GPU (~6.71 GiB)',
+      'model_role': 'Fast',
+      'approx_gib': 6.71,
+      'weights_present': false,
+      'status_badge': 'Weights not downloaded',
+      'download_endpoint': '/api/nvidia/download',
+    },
+    {
+      'id': 'nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1',
+      'label': 'Llama-3.1-Nemotron-Nano-VL-8B-V1',
+      'role': 'Better · Multimodal VL (~16.26 GiB)',
+      'model_role': 'Better',
+      'approx_gib': 16.26,
+      'weights_present': false,
+      'status_badge': 'Weights not downloaded',
+      'download_endpoint': '/api/nvidia/download',
+    },
+  ];
+
+  Widget _buildSubModelSheetRow(
+    BuildContext ctx,
+    String section,
+    String provId,
+    Map<String, dynamic> s,
+    String selSubId, {
+    bool allowSelect = true,
+  }) {
+    final sId = (s['id'] as String?) ?? '';
+    final sLabel = (s['label'] as String?) ?? sId;
+    final sRole = (s['role'] as String?) ?? '';
+    final hasWeightsFlag = s.containsKey('weights_present');
+    final weightsPresent = !hasWeightsFlag || (s['weights_present'] == true);
+    final isDownloadingNow = nvDownloading && _nvDownloadingModels.contains(sId);
+    final modelRole = s['model_role'] as String?;
+    final approxGib = s['approx_gib'];
+    final dlEndpoint = s['download_endpoint'] as String?;
+    final statusBadge = weightsPresent
+        ? ((s['status_badge'] as String?) ?? 'Installed locally')
+        : (isDownloadingNow ? 'Downloading…' : ((s['status_badge'] as String?) ?? 'Weights not downloaded'));
+    final isSel = allowSelect && sId == selSubId && weightsPresent;
+
+    Widget chipBadge(String text, Color fg, Color bg, Color border) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(999), border: Border.all(color: border)),
+      child: Text(text, style: StudioTheme.textStyle(fontSize: 8.5, fontWeight: FontWeight.w700, color: fg)),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 5),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () {
+          if (!weightsPresent && dlEndpoint != null) {
+            Navigator.of(ctx).pop();
+            _openNvidiaConfirmDialog(sId);
+            return;
+          }
+          if (!allowSelect) return;
+          _applyModelSelection(section, provId, sId);
+          Navigator.of(ctx).pop();
+        },
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: isSel ? const Color(0x1A12F1A8) : (weightsPresent ? const Color(0x0AFFFFFF) : const Color(0x0CF59E0B)),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: isSel ? const Color(0xAA12F1A8) : (weightsPresent ? const Color(0x1FFFFFFF) : const Color(0x47F59E0B))),
+          ),
+          child: Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(sLabel, overflow: TextOverflow.ellipsis, style: StudioTheme.textStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                if (hasWeightsFlag || modelRole != null || approxGib != null) ...[
+                  const SizedBox(height: 4),
+                  Wrap(spacing: 4, runSpacing: 4, children: [
+                    if (modelRole != null && modelRole.isNotEmpty)
+                      chipBadge(modelRole, const Color(0xFF9CE7FF), const Color(0x1A61D9FF), const Color(0x4D61D9FF)),
+                    if (approxGib != null)
+                      chipBadge('~${(approxGib as num).toStringAsFixed(2)} GiB', const Color(0xFFD4D4D4), const Color(0x14FFFFFF), const Color(0x2EFFFFFF)),
+                    chipBadge(
+                      statusBadge,
+                      weightsPresent ? const Color(0xFF6EF7C3) : (isDownloadingNow ? const Color(0xFF7DD3FC) : const Color(0xFFFCD34D)),
+                      weightsPresent ? const Color(0x1E12F1A8) : (isDownloadingNow ? const Color(0x2238BDF8) : const Color(0x1EF59E0B)),
+                      weightsPresent ? const Color(0x5512F1A8) : (isDownloadingNow ? const Color(0x5538BDF8) : const Color(0x66F59E0B)),
+                    ),
+                  ]),
+                ] else if (s['mode_tier'] != null) ...[
+                  const SizedBox(height: 4),
+                  Wrap(spacing: 4, runSpacing: 4, children: [
+                    chipBadge('${s['mode_tier']} Only', const Color(0xFF9CE7FF), const Color(0x1A61D9FF), const Color(0x4D61D9FF)),
+                  ]),
+                  if (sRole.isNotEmpty) Text(sRole, style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 9.5)),
+                ] else if (sRole.isNotEmpty)
+                  Text(sRole, style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 9.5)),
+              ]),
+            ),
+            const SizedBox(width: 8),
+            if (!weightsPresent && dlEndpoint != null)
+              OutlinedButton.icon(
+                onPressed: isDownloadingNow
+                    ? null
+                    : () {
+                        Navigator.of(ctx).pop();
+                        _openNvidiaConfirmDialog(sId);
+                      },
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                  minimumSize: Size.zero,
+                  side: const BorderSide(color: Color(0x6612F1A8)),
+                ),
+                icon: const Icon(Icons.download_outlined, size: 12, color: Color(0xFF12F1A8)),
+                label: Text(isDownloadingNow ? 'Downloading…' : 'Download', style: const TextStyle(fontSize: 9.5, color: Color(0xFFB9FFE7))),
+              )
+            else
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: isSel ? const Color(0xFF12F1A8) : const Color(0xFF6B7280),
+                ),
+              ),
+          ]),
+        ),
+      ),
+    );
+  }
+
   Future<void> _openModelSelectorSheet(String section, String quality) async {
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) {
           final providers = _availableProvidersFor(section, quality);
+          final readyCount = providers.where((p) => p['weights_present'] != false).length;
           final (selProvId, selSubId) = _currentSelectionFor(section, quality);
           final activeProv = _resolveSelectedProvider(section, quality, selProvId);
           final subs = ((activeProv?['sub_models'] as List?) ?? const []).whereType<Map<String, dynamic>>().toList();
+          final manifestSubs = ((availableModelsData?['nvidia_offline']?['sub_models'] as List?) ?? _defaultManifestModels)
+              .whereType<Map<String, dynamic>>()
+              .toList();
           return Dialog(
             backgroundColor: const Color(0xF5171717),
             shape: RoundedRectangleBorder(
@@ -1066,7 +1764,7 @@ class _StudioHomeState extends State<StudioHome> {
               side: const BorderSide(color: Color(0x24FFFFFF)),
             ),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
+              constraints: const BoxConstraints(maxWidth: 440),
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1082,13 +1780,13 @@ class _StudioHomeState extends State<StudioHome> {
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                       decoration: BoxDecoration(
-                        color: providers.isEmpty ? const Color(0x0DFFFFFF) : const Color(0x1F12F1A8),
+                        color: readyCount == 0 ? const Color(0x0DFFFFFF) : const Color(0x1F12F1A8),
                         borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: providers.isEmpty ? const Color(0x22FFFFFF) : const Color(0x4712F1A8)),
+                        border: Border.all(color: readyCount == 0 ? const Color(0x22FFFFFF) : const Color(0x4712F1A8)),
                       ),
                       child: Text(
-                        '${providers.length} READY',
-                        style: StudioTheme.textStyle(fontSize: 9, fontWeight: FontWeight.w700, color: providers.isEmpty ? const Color(0xFF929292) : const Color(0xFF12F1A8)),
+                        '$readyCount READY',
+                        style: StudioTheme.textStyle(fontSize: 9, fontWeight: FontWeight.w700, color: readyCount == 0 ? const Color(0xFF929292) : const Color(0xFF12F1A8)),
                       ),
                     ),
                     const Spacer(),
@@ -1117,7 +1815,7 @@ class _StudioHomeState extends State<StudioHome> {
                     ),
                   ]),
                   const Divider(height: 18, color: Color(0x1FFFFFFF)),
-                  if (providers.isEmpty)
+                  if (providers.isEmpty) ...[
                     Container(
                       width: double.infinity,
                       padding: const EdgeInsets.all(14),
@@ -1131,7 +1829,22 @@ class _StudioHomeState extends State<StudioHome> {
                         textAlign: TextAlign.center,
                         style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 11.5),
                       ),
-                    )
+                    ),
+                    const SizedBox(height: 12),
+                    Text('NVIDIA OFFLINE (LOCAL WEIGHTS)', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 9, letterSpacing: 1.0)),
+                    const SizedBox(height: 7),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 190),
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: manifestSubs
+                              .map((s) => _buildSubModelSheetRow(ctx, section, 'NVIDIA Offline', s, '', allowSelect: section != 'ai'))
+                              .toList(),
+                        ),
+                      ),
+                    ),
+                  ]
                   else ...[
                     Text('AVAILABLE PROVIDERS', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 9, letterSpacing: 1.0)),
                     const SizedBox(height: 7),
@@ -1141,8 +1854,9 @@ class _StudioHomeState extends State<StudioHome> {
                       children: providers.map((p) {
                         final id = (p['id'] as String?) ?? '';
                         final selected = id == activeProv?['id'];
+                        final missing = p['weights_present'] == false;
                         return ChoiceChip(
-                          label: Text(p['default'] == true ? '$id · Default' : id, style: const TextStyle(fontSize: 10.5)),
+                          label: Text(p['default'] == true ? '$id · Default' : (missing ? '$id · Not downloaded' : id), style: const TextStyle(fontSize: 10.5)),
                           selected: selected,
                           selectedColor: const Color(0x2412F1A8),
                           side: BorderSide(color: selected ? const Color(0xFF12F1A8) : const Color(0x28FFFFFF)),
@@ -1160,51 +1874,13 @@ class _StudioHomeState extends State<StudioHome> {
                       Text('${((activeProv?['label'] as String?) ?? '').toUpperCase()} SUB-MODELS', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 9, letterSpacing: 1.0)),
                       const SizedBox(height: 7),
                       ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 190),
+                        constraints: const BoxConstraints(maxHeight: 220),
                         child: SingleChildScrollView(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
-                            children: subs.map((s) {
-                              final sId = (s['id'] as String?) ?? '';
-                              final sLabel = (s['label'] as String?) ?? sId;
-                              final sRole = (s['role'] as String?) ?? '';
-                              final isSel = sId == selSubId;
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 5),
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(10),
-                                  onTap: () {
-                                    _applyModelSelection(section, (activeProv?['id'] as String?) ?? '', sId);
-                                    Navigator.of(ctx).pop();
-                                  },
-                                  child: Container(
-                                    width: double.infinity,
-                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                    decoration: BoxDecoration(
-                                      color: isSel ? const Color(0x1A12F1A8) : const Color(0x0AFFFFFF),
-                                      borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(color: isSel ? const Color(0xAA12F1A8) : const Color(0x1FFFFFFF)),
-                                    ),
-                                    child: Row(children: [
-                                      Expanded(
-                                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                          Text(sLabel, overflow: TextOverflow.ellipsis, style: StudioTheme.textStyle(fontSize: 11, fontWeight: FontWeight.w600)),
-                                          if (sRole.isNotEmpty) Text(sRole, style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 9.5)),
-                                        ]),
-                                      ),
-                                      Container(
-                                        width: 7,
-                                        height: 7,
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color: isSel ? const Color(0xFF12F1A8) : const Color(0xFF6B7280),
-                                        ),
-                                      ),
-                                    ]),
-                                  ),
-                                ),
-                              );
-                            }).toList(),
+                            children: subs
+                                .map((s) => _buildSubModelSheetRow(ctx, section, (activeProv?['id'] as String?) ?? '', s, selSubId))
+                                .toList(),
                           ),
                         ),
                       ),
@@ -1224,9 +1900,15 @@ class _StudioHomeState extends State<StudioHome> {
     final prov = _resolveSelectedProvider(section, quality, provId);
     final sub = _resolveSelectedSubModel(prov, subId);
     final ready = prov != null;
-    final buttonText = ready
-        ? '${prov['label']}${sub != null ? ' · ${sub['label']}' : ''}'
-        : 'No models ready';
+    final missingWeights = ready && (prov['weights_present'] == false || sub?['weights_present'] == false);
+    final buttonText = !ready
+        ? 'No models ready'
+        : (missingWeights
+            ? '${prov['label']}${sub != null ? ' · ${sub['label']} (Weights not downloaded)' : ' (Weights not downloaded)'}'
+            : '${prov['label']}${sub != null ? ' · ${sub['label']}' : ''}');
+    final Color dotColor = !ready
+        ? const Color(0xFF6B7280)
+        : (missingWeights ? const Color(0xFFF59E0B) : const Color(0xFF12F1A8));
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(labelTitle, style: const TextStyle(color: Color(0xFF929292), fontSize: 9, letterSpacing: 1.1)),
       const SizedBox(height: 7),
@@ -1238,7 +1920,7 @@ class _StudioHomeState extends State<StudioHome> {
           decoration: BoxDecoration(
             color: const Color(0xEB171717),
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: ready ? const Color(0x5512F1A8) : const Color(0x24FFFFFF)),
+            border: Border.all(color: !ready ? const Color(0x24FFFFFF) : (missingWeights ? const Color(0x55F59E0B) : const Color(0x5512F1A8))),
           ),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             Container(
@@ -1246,7 +1928,7 @@ class _StudioHomeState extends State<StudioHome> {
               height: 7,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: ready ? const Color(0xFF12F1A8) : const Color(0xFF6B7280),
+                color: dotColor,
               ),
             ),
             const SizedBox(width: 8),
@@ -1272,9 +1954,19 @@ class _StudioHomeState extends State<StudioHome> {
     const SizedBox(height: 12),
     _compactModelSelectorButton('image', imageQuality, 'MODEL'),
     const SizedBox(height: 14),
-    _responsivePair(compact, _uploadPanel('IMAGE INPUT', imageFile?.name ?? 'Drop your image here', 'png · jpg · webp · video', 'MAX 25 MB', pickImage), _previewPanel('CANVAS PREVIEW', 'Before / After', imageFile == null ? 'Upload an image to preview your cutout' : (imageOutput == null ? 'Original loaded · ready to process' : 'Background removed'), imageAspect, (v) => setState(() => imageAspect = v), beforeBytes: imageFile?.bytes, previewBytes: imageOutput, backdrop: imageBackdrop, isLoading: isProcessing && activeLoadingWorkspace == 0, loadingCaption: imageQuality == 'Upscale / Clean' ? 'Enhancing & removing background…' : 'Processing frame…', revealTick: imageRevealTick)),
+    _responsivePair(compact, _uploadPanel('IMAGE INPUT', imageFile?.name ?? 'Drop your image here', 'png · jpg · webp · video', 'MAX 25 MB', pickImage), _previewPanel('CANVAS PREVIEW', 'Before / After', imageFile == null ? 'Upload an image to preview your cutout' : (imageOutput == null ? 'Original loaded · ready to process' : 'Background removed'), imageAspect, (v) => setState(() => imageAspect = v), naturalRatio: imageNaturalRatio, beforeBytes: imageBytes ?? imageFile?.bytes, previewBytes: imageOutput, backdrop: imageBackdrop, isLoading: isProcessing && activeLoadingWorkspace == 0, loadingCaption: imageQuality == 'Upscale / Clean' ? 'Enhancing & removing background…' : 'Processing frame…', revealTick: imageRevealTick)),
     const SizedBox(height: 14),
-    _actionRow(compact, 'Remove Background', 'Download PNG', processImage, downloadImage, secondaryEnabled: imageOutput != null),
+    _actionRow(
+      compact,
+      'Remove Background',
+      'Download PNG',
+      processImage,
+      downloadImage,
+      secondaryEnabled: imageOutput != null,
+      extraLabel: 'Upscale / Clean',
+      onExtra: upscaleImage,
+      extraEnabled: imageFile != null,
+    ),
   ]);
   }
 
@@ -1291,7 +1983,10 @@ class _StudioHomeState extends State<StudioHome> {
     const SizedBox(height: 12),
     _compactModelSelectorButton('video', videoQuality, 'MODEL'),
     const SizedBox(height: 14),
-    _responsivePair(compact, _uploadPanel('VIDEO INPUT', videoFile?.name ?? 'Drop your video here', 'png · jpg · webp · video', 'STRICTLY UNDER 50 MB', pickVideo), _previewPanel('VIDEO CANVAS', 'Before / After', videoFile == null ? 'Choose a clip under 50 MB' : (videoValidated ? 'Validated · frame matting not enabled' : 'Clip selected · ready to validate'), videoAspect, (v) => setState(() => videoAspect = v), video: true, backdrop: videoBackdrop, isLoading: isProcessing && activeLoadingWorkspace == 1, loadingCaption: videoQuality == 'Upscale / Clean' ? 'Enhancing video frame…' : 'Processing frame…', revealTick: videoRevealTick)),
+    _responsivePair(compact, _uploadPanel('VIDEO INPUT', videoFile?.name ?? 'Drop your video here', 'png · jpg · webp · video', 'STRICTLY UNDER 50 MB', pickVideo), _previewPanel('VIDEO CANVAS', 'Before / After', videoFile == null ? 'Choose a clip under 50 MB' : (videoValidated ? 'Validated · frame matting not enabled' : 'Clip selected · ready to validate'), videoAspect, (v) => setState(() => videoAspect = v), naturalRatio: videoNaturalRatio, video: true, videoLoaded: videoFile != null, videoPlaying: videoPlaying, onToggleVideoPlay: videoFile != null ? () => setState(() {
+      videoPlaying = !videoPlaying;
+      notice = videoPlaying ? 'Playing video preview.' : 'Paused video preview.';
+    }) : null, beforeBytes: videoPreviewFrameBytes, backdrop: videoBackdrop, isLoading: isProcessing && activeLoadingWorkspace == 1, loadingCaption: videoQuality == 'Upscale / Clean' ? 'Enhancing video frame…' : 'Processing frame…', revealTick: videoRevealTick)),
     const SizedBox(height: 14),
     _actionRow(compact, 'Remove Background', 'Download Alpha', validateVideo, () => showNotice('Alpha video export is not implemented yet.'), secondaryEnabled: false),
   ]);
@@ -1299,12 +1994,12 @@ class _StudioHomeState extends State<StudioHome> {
 
   Widget _aiWorkspace(bool compact) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
     _sectionTitle('AI CREATIVE WORKSPACE', 'Direct the next frame', '●  MULTI-PROVIDER'),
-    _responsivePair(compact, _aiControls(), _previewPanel('CREATIVE CANVAS', 'Before / After', 'Your creative result will appear here', 'Original', (_) {}, tall: true, beforeBytes: references.isNotEmpty ? references.first.bytes : null, previewBytes: aiOutput, backdrop: 'Alpha', isLoading: isProcessing && activeLoadingWorkspace == 2, loadingCaption: 'Generating preview…', revealTick: aiRevealTick)),
+    _responsivePair(compact, _aiControls(), _previewPanel('CREATIVE CANVAS', 'Before / After', 'Your creative result will appear here', aiAspect, (v) => setState(() => aiAspect = v), naturalRatio: aiNaturalRatio, video: aiMediaType == 'video', videoLoaded: aiMediaType == 'video' && aiMediaFile != null, tall: true, showAspectDropdown: true, beforeBytes: aiMediaBytes ?? primaryReferenceBytes ?? (references.isNotEmpty ? references.first.bytes : null), previewBytes: aiOutput, backdrop: 'Alpha', isLoading: isProcessing && activeLoadingWorkspace == 2, loadingCaption: 'Generating preview…', revealTick: aiRevealTick)),
     const SizedBox(height: 14),
     Align(
       alignment: Alignment.centerRight,
       child: OutlinedButton.icon(
-        onPressed: aiOutput != null ? downloadAI : null,
+        onPressed: (aiOutput != null || aiOutputUrl != null) ? downloadAI : null,
         icon: const Icon(Icons.download_outlined, size: 16),
         label: const Text('Download PNG / Alpha'),
       ),
@@ -1336,8 +2031,13 @@ class _StudioHomeState extends State<StudioHome> {
     String emptyText,
     String aspect,
     ValueChanged<String> onAspect, {
+    double? naturalRatio,
     bool video = false,
+    bool videoLoaded = false,
+    bool videoPlaying = false,
+    VoidCallback? onToggleVideoPlay,
     bool tall = false,
+    bool showAspectDropdown = true,
     Uint8List? beforeBytes,
     Uint8List? previewBytes,
     String backdrop = 'Alpha',
@@ -1353,8 +2053,13 @@ class _StudioHomeState extends State<StudioHome> {
           emptyText: emptyText,
           aspect: aspect,
           onAspect: onAspect,
+          naturalRatio: naturalRatio,
           video: video,
+          videoLoaded: videoLoaded,
+          videoPlaying: videoPlaying,
+          onToggleVideoPlay: onToggleVideoPlay,
           tall: tall,
+          showAspectDropdown: showAspectDropdown,
           beforeBytes: beforeBytes,
           previewBytes: previewBytes,
           backdrop: backdrop,
@@ -1364,7 +2069,29 @@ class _StudioHomeState extends State<StudioHome> {
         ),
       );
 
-  Widget _actionRow(bool compact, String primary, String secondary, VoidCallback onPrimary, VoidCallback onSecondary, {bool secondaryEnabled = true}) => Wrap(alignment: WrapAlignment.spaceBetween, runSpacing: 10, spacing: 10, children: [FilledButton.icon(onPressed: isProcessing ? null : onPrimary, icon: const Icon(Icons.auto_awesome, size: 16), label: Text(primary)), OutlinedButton.icon(onPressed: secondaryEnabled ? onSecondary : null, icon: const Icon(Icons.download_outlined, size: 16), label: Text(secondary))]);
+  Widget _actionRow(
+    bool compact,
+    String primary,
+    String secondary,
+    VoidCallback onPrimary,
+    VoidCallback onSecondary, {
+    bool secondaryEnabled = true,
+    String? extraLabel,
+    VoidCallback? onExtra,
+    bool extraEnabled = true,
+  }) =>
+      Wrap(alignment: WrapAlignment.spaceBetween, runSpacing: 10, spacing: 10, children: [
+        Wrap(spacing: 10, runSpacing: 10, children: [
+          FilledButton.icon(onPressed: isProcessing ? null : onPrimary, icon: const Icon(Icons.auto_awesome, size: 16), label: Text(primary)),
+          if (extraLabel != null && onExtra != null)
+            OutlinedButton.icon(
+              onPressed: (isProcessing || !extraEnabled) ? null : onExtra,
+              icon: const Icon(Icons.auto_fix_high_outlined, size: 16),
+              label: Text(extraLabel),
+            ),
+        ]),
+        OutlinedButton.icon(onPressed: secondaryEnabled ? onSecondary : null, icon: const Icon(Icons.download_outlined, size: 16), label: Text(secondary)),
+      ]);
 
   Widget _aiControls() {
     return _panel(minHeight: 490, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1388,6 +2115,22 @@ class _StudioHomeState extends State<StudioHome> {
       const SizedBox(height: 12),
       _choiceRow('VISUAL LOOK', ['kodak_film','hard_flash','hazy_dreamy','rough_realism'], look, (v) => setState(() => look = v), false),
       const SizedBox(height: 14),
+      Row(children: [
+        const Expanded(child: Text('IMPORT IMAGE OR VIDEO', style: TextStyle(color: Color(0xFF929292), fontSize: 9, letterSpacing: 1.1))),
+        TextButton.icon(onPressed: isProcessing ? null : pickAiMedia, icon: const Icon(Icons.add_photo_alternate_outlined, size: 15), label: const Text('Import Image or Video')),
+      ]),
+      if (aiMediaError != null) ...[
+        const SizedBox(height: 4),
+        Text(aiMediaError!, style: const TextStyle(color: Color(0xFFFF8F8F), fontSize: 10)),
+      ],
+      if (aiMediaFile != null) ...[
+        const SizedBox(height: 4),
+        Chip(
+          label: Text('${aiMediaType == 'video' ? 'Video' : 'Image'}: ${aiMediaFile!.name}', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10)),
+          onDeleted: isProcessing ? null : _clearAiMedia,
+        ),
+      ],
+      const SizedBox(height: 8),
       Row(children: [Expanded(child: Text('Reference images  ${references.length}/4', style: const TextStyle(fontSize: 10))), TextButton.icon(onPressed: pickReferences, icon: const Icon(Icons.add, size: 15), label: const Text('Add references'))]),
       const SizedBox(height: 12),
       SizedBox(width: double.infinity, child: FilledButton.icon(onPressed: isProcessing ? null : runAI, icon: const Icon(Icons.auto_awesome, size: 16), label: const Text('Run AI'))),
@@ -1454,8 +2197,13 @@ class _PreviewStageCard extends StatefulWidget {
     required this.emptyText,
     required this.aspect,
     required this.onAspect,
+    this.naturalRatio,
     required this.video,
+    this.videoLoaded = false,
+    this.videoPlaying = false,
+    this.onToggleVideoPlay,
     required this.tall,
+    this.showAspectDropdown = true,
     required this.beforeBytes,
     required this.previewBytes,
     required this.backdrop,
@@ -1469,8 +2217,13 @@ class _PreviewStageCard extends StatefulWidget {
   final String emptyText;
   final String aspect;
   final ValueChanged<String> onAspect;
+  final double? naturalRatio;
   final bool video;
+  final bool videoLoaded;
+  final bool videoPlaying;
+  final VoidCallback? onToggleVideoPlay;
   final bool tall;
+  final bool showAspectDropdown;
   final Uint8List? beforeBytes;
   final Uint8List? previewBytes;
   final String backdrop;
@@ -1547,11 +2300,48 @@ class _PreviewStageCardState extends State<_PreviewStageCard> with SingleTickerP
         ),
       );
 
+  static const List<String> _aspectOptions = ['Original', '1:1', '16:9', '9:16', '4:5', '5:4', '4:3', '3:4'];
+  static const Map<String, double> _aspectValues = {
+    '1:1': 1.0,
+    '16:9': 16 / 9,
+    '9:16': 9 / 16,
+    '4:5': 4 / 5,
+    '5:4': 5 / 4,
+    '4:3': 4 / 3,
+    '3:4': 3 / 4,
+  };
+
+  double? _resolveEffectiveRatio() {
+    if (widget.aspect != 'Original' && _aspectValues.containsKey(widget.aspect)) {
+      return _aspectValues[widget.aspect];
+    }
+    return widget.naturalRatio;
+  }
+
+  Widget _buildMemoryImage(Uint8List bytes, BoxFit fit, String fallbackLabel) => Image.memory(
+        bytes,
+        fit: fit,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => Center(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.broken_image_outlined, size: 28, color: Color(0xFFFF8F8F)),
+              const SizedBox(height: 8),
+              Text(fallbackLabel, textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFFB5B5B5), fontSize: 11)),
+            ]),
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final stageHeight = widget.tall ? 340.0 : 190.0;
     final hasAfter = widget.previewBytes != null;
     final hasBefore = widget.beforeBytes != null;
+    final effectiveRatio = _resolveEffectiveRatio();
+    final hasMediaFrame = effectiveRatio != null && (hasBefore || hasAfter || widget.videoLoaded || widget.aspect != 'Original');
+    final frameFit = hasMediaFrame ? BoxFit.cover : BoxFit.contain;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(children: [
         Expanded(
@@ -1561,110 +2351,168 @@ class _PreviewStageCardState extends State<_PreviewStageCard> with SingleTickerP
             Text(widget.title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
           ]),
         ),
-        DropdownButton<String>(
-          value: widget.aspect,
-          underline: const SizedBox(),
-          items: const ['Original', '1:1', '16:9', '9:16', '4:5', '5:4']
-              .map((v) => DropdownMenuItem(value: v, child: Text(v, style: const TextStyle(fontSize: 11))))
-              .toList(),
-          onChanged: (v) {
-            if (v != null) widget.onAspect(v);
-          },
-        ),
+        if (widget.showAspectDropdown)
+          DropdownButton<String>(
+            value: _aspectOptions.contains(widget.aspect) ? widget.aspect : 'Original',
+            underline: const SizedBox(),
+            items: _aspectOptions
+                .map((v) => DropdownMenuItem(value: v, child: Text(v, style: const TextStyle(fontSize: 11))))
+                .toList(),
+            onChanged: (v) {
+              if (v != null) widget.onAspect(v);
+            },
+          )
+        else
+          Text('AI MODE', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 9, fontWeight: FontWeight.w600, letterSpacing: 1.0)),
       ]),
-      SizedBox(
-        height: stageHeight,
-        child: Container(
-          width: double.infinity,
-          margin: const EdgeInsets.symmetric(vertical: 14),
-          decoration: BoxDecoration(
-            color: const Color(0xFF111111),
-            borderRadius: BorderRadius.circular(11),
-            border: Border.all(color: const Color(0xFF292929)),
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: LayoutBuilder(builder: (context, constraints) {
-              final w = constraints.maxWidth;
-              return Stack(fit: StackFit.expand, children: [
-                if (hasAfter && hasBefore)
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTapDown: (d) => _updateSplitFromDx(d.localPosition.dx, w),
-                    onHorizontalDragUpdate: (d) => _updateSplitFromDx(d.localPosition.dx, w),
-                    child: Stack(fit: StackFit.expand, children: [
-                      Image.memory(widget.beforeBytes!, fit: BoxFit.contain),
-                      ClipRect(
-                        clipper: _AfterRevealClipper(_split),
-                        child: Container(
-                          color: _backdropFill(),
-                          child: Stack(fit: StackFit.expand, children: [
-                            if (widget.backdrop == 'Alpha') const CustomPaint(painter: _CheckerPainter()),
-                            Image.memory(widget.previewBytes!, fit: BoxFit.contain),
-                          ]),
-                        ),
-                      ),
-                      Positioned(top: 10, left: 10, child: _badge('BEFORE')),
-                      Positioned(top: 10, right: 10, child: _badge('AFTER', isAfter: true)),
-                      Positioned(
-                        left: (_split * w) - 14,
-                        top: 0,
-                        bottom: 0,
-                        width: 28,
-                        child: Center(
-                          child: Stack(alignment: Alignment.center, children: [
-                            Container(
-                              width: 2,
-                              decoration: const BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [Color(0x0012F1A8), Color(0xFF12F1A8), Color(0xFF67E8F9), Color(0xFF12F1A8), Color(0x0012F1A8)],
-                                ),
-                                boxShadow: [BoxShadow(color: Color(0xAA12F1A8), blurRadius: 10)],
-                              ),
-                            ),
-                            Container(
-                              width: 28,
-                              height: 28,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: const Color(0xE60E1214),
-                                border: Border.all(color: const Color(0xCC12F1A8)),
-                                boxShadow: const [BoxShadow(color: Color(0x8812F1A8), blurRadius: 12)],
-                              ),
-                              child: const Icon(Icons.compare_arrows, size: 14, color: Color(0xFFE8FFF7)),
-                            ),
-                          ]),
-                        ),
-                      ),
-                    ]),
-                  )
-                else if (hasAfter)
-                  Container(
-                    color: _backdropFill(),
-                    child: Stack(fit: StackFit.expand, children: [
-                      if (widget.backdrop == 'Alpha') const CustomPaint(painter: _CheckerPainter()),
-                      Image.memory(widget.previewBytes!, fit: BoxFit.contain),
-                    ]),
-                  )
-                else if (hasBefore)
-                  Image.memory(widget.beforeBytes!, fit: BoxFit.contain)
-                else
-                  Center(
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(widget.video ? Icons.play_circle_outline : Icons.image_outlined, color: Theme.of(context).colorScheme.primary, size: 30),
-                      const SizedBox(height: 10),
-                      Text(widget.emptyText, textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFF929292), fontSize: 10)),
-                    ]),
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        child: SizedBox(
+          height: widget.tall
+              ? (hasMediaFrame && effectiveRatio < 0.9 ? 360.0 : 312.0)
+              : (hasMediaFrame && effectiveRatio < 0.9 ? 290.0 : 162.0),
+          child: LayoutBuilder(builder: (context, outerConstraints) {
+            final maxW = outerConstraints.maxWidth.isFinite ? outerConstraints.maxWidth : 460.0;
+            final maxH = outerConstraints.maxHeight.isFinite ? outerConstraints.maxHeight : (stageHeight - 28.0);
+            var boxW = maxW;
+            var boxH = maxH;
+            if (hasMediaFrame) {
+              boxH = boxW / effectiveRatio;
+              if (boxH > maxH) {
+                boxH = maxH;
+                boxW = boxH * effectiveRatio;
+              }
+              boxW = boxW.clamp(96.0, maxW);
+              boxH = boxH.clamp(96.0, maxH);
+            }
+            return Center(
+              child: SizedBox(
+                width: boxW,
+                height: boxH,
+                child: Container(
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF111111),
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: const Color(0xFF292929)),
                   ),
-                if (widget.revealTick > 0 && !widget.isLoading)
-                  _RevealSweepOverlay(key: ValueKey('reveal_${widget.revealTick}')),
-                if (widget.isLoading)
-                  _WaterDropLoaderOverlay(caption: widget.loadingCaption),
-              ]);
-            }),
-          ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: LayoutBuilder(builder: (context, constraints) {
+                      final w = constraints.maxWidth;
+                      return Stack(fit: StackFit.expand, children: [
+                        if (hasAfter && hasBefore)
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTapDown: (d) => _updateSplitFromDx(d.localPosition.dx, w),
+                            onHorizontalDragUpdate: (d) => _updateSplitFromDx(d.localPosition.dx, w),
+                            child: Stack(fit: StackFit.expand, children: [
+                              _buildMemoryImage(widget.beforeBytes!, frameFit, 'Original preview could not be decoded.'),
+                              ClipRect(
+                                clipper: _AfterRevealClipper(_split),
+                                child: Container(
+                                  color: _backdropFill(),
+                                  child: Stack(fit: StackFit.expand, children: [
+                                    if (widget.backdrop == 'Alpha') const CustomPaint(painter: _CheckerPainter()),
+                                    _buildMemoryImage(widget.previewBytes!, frameFit, 'Processed output could not be decoded.'),
+                                  ]),
+                                ),
+                              ),
+                              Positioned(top: 10, left: 10, child: _badge('BEFORE')),
+                              Positioned(top: 10, right: 10, child: _badge('AFTER', isAfter: true)),
+                              Positioned(
+                                left: (_split * w) - 14,
+                                top: 0,
+                                bottom: 0,
+                                width: 28,
+                                child: Center(
+                                  child: Stack(alignment: Alignment.center, children: [
+                                    Container(
+                                      width: 2,
+                                      decoration: const BoxDecoration(
+                                        gradient: LinearGradient(
+                                          begin: Alignment.topCenter,
+                                          end: Alignment.bottomCenter,
+                                          colors: [Color(0x0012F1A8), Color(0xFF12F1A8), Color(0xFF67E8F9), Color(0xFF12F1A8), Color(0x0012F1A8)],
+                                        ),
+                                        boxShadow: [BoxShadow(color: Color(0xAA12F1A8), blurRadius: 10)],
+                                      ),
+                                    ),
+                                    Container(
+                                      width: 28,
+                                      height: 28,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: const Color(0xE60E1214),
+                                        border: Border.all(color: const Color(0xCC12F1A8)),
+                                        boxShadow: const [BoxShadow(color: Color(0x8812F1A8), blurRadius: 12)],
+                                      ),
+                                      child: const Icon(Icons.compare_arrows, size: 14, color: Color(0xFFE8FFF7)),
+                                    ),
+                                  ]),
+                                ),
+                              ),
+                            ]),
+                          )
+                        else if (hasAfter)
+                          Container(
+                            color: _backdropFill(),
+                            child: Stack(fit: StackFit.expand, children: [
+                              if (widget.backdrop == 'Alpha') const CustomPaint(painter: _CheckerPainter()),
+                              _buildMemoryImage(widget.previewBytes!, frameFit, 'Processed output could not be decoded.'),
+                            ]),
+                          )
+                        else if (hasBefore)
+                          Stack(fit: StackFit.expand, children: [
+                            _buildMemoryImage(widget.beforeBytes!, frameFit, 'Uploaded image preview could not be decoded.'),
+                            if (widget.video && widget.videoLoaded && widget.onToggleVideoPlay != null)
+                              Center(
+                                child: IconButton(
+                                  tooltip: widget.videoPlaying ? 'Pause' : 'Play',
+                                  onPressed: widget.onToggleVideoPlay,
+                                  icon: Icon(widget.videoPlaying ? Icons.pause : Icons.play_arrow, color: Theme.of(context).colorScheme.primary, size: 28),
+                                  style: IconButton.styleFrom(
+                                    backgroundColor: const Color(0xB3080808),
+                                    side: BorderSide(color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.45)),
+                                  ),
+                                ),
+                              ),
+                          ])
+                        else
+                          Center(
+                            child: Column(mainAxisSize: MainAxisSize.min, children: [
+                              if (widget.video && widget.videoLoaded && widget.onToggleVideoPlay != null)
+                                IconButton(
+                                  tooltip: widget.videoPlaying ? 'Pause' : 'Play',
+                                  onPressed: widget.onToggleVideoPlay,
+                                  icon: Icon(widget.videoPlaying ? Icons.pause : Icons.play_arrow, color: Theme.of(context).colorScheme.primary, size: 28),
+                                  style: IconButton.styleFrom(
+                                    backgroundColor: const Color(0xB3080808),
+                                    side: BorderSide(color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.45)),
+                                  ),
+                                )
+                              else
+                                Icon(widget.video ? Icons.play_circle_outline : Icons.image_outlined, color: Theme.of(context).colorScheme.primary, size: 30),
+                              if (widget.video && widget.videoLoaded && widget.onToggleVideoPlay == null) ...[
+                                const SizedBox(height: 10),
+                                Text('Video imported · ${widget.aspect} frame ready', textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFFD9D9D9), fontSize: 11)),
+                              ] else if (!(widget.video && widget.videoLoaded)) ...[
+                                const SizedBox(height: 10),
+                                Text(widget.emptyText, textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFF929292), fontSize: 10)),
+                              ],
+                            ]),
+                          ),
+                        if (widget.revealTick > 0 && !widget.isLoading)
+                          _RevealSweepOverlay(key: ValueKey('reveal_${widget.revealTick}')),
+                        if (widget.isLoading)
+                          _WaterDropLoaderOverlay(caption: widget.loadingCaption),
+                      ]);
+                    }),
+                  ),
+                ),
+              ),
+            );
+          }),
         ),
       ),
       Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [

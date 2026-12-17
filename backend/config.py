@@ -100,6 +100,9 @@ class Settings(BaseSettings):
     openai_fast_model: str = "gpt-image-1-mini"
     openai_better_model: str = "gpt-image-1"
     openai_extra_model: str = ""
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_better_model: str = "google/gemini-2.5-flash-image-preview"
     gemini_api_key: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     gemini_fast_model: str = "gemini-2.5-flash-image"
@@ -116,6 +119,10 @@ class Settings(BaseSettings):
     kaggle_inference_url: str = ""
     nvidia_online_model_3: str = ""
     nvidia_online_model_4: str = ""
+    nvidia_api_key: str = ""
+    nvidia_nim_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nvidia_nim_fast_model: str = ""
+    nvidia_nim_better_model: str = ""
     nvidia_local_enabled: bool = True
     nvidia_auto_activate_on_download: bool = True
     nvidia_models_dir: str = "models"

@@ -280,6 +280,9 @@ def generate_fast_v2(
         polled = poll_generation(gen_id, api_key=key, client=http)
         dl = http.get(polled["media_url"])
         _raise_for_leonardo_response(dl)
+        head = dl.content[:256].lstrip().lower()
+        if not dl.content or head.startswith((b"<!doctype", b"<html", b'{"error"', b'{"detail"')):
+            raise LeonardoUnavailable("Leonardo media URL returned an invalid or empty payload.")
         return dl.content, {
             "provider": "Leonardo v2",
             "model": model,
@@ -367,6 +370,9 @@ def enhance_aurora_clean(
         polled = poll_generation(gen_id, api_key=key, client=http)
         dl = http.get(polled["media_url"])
         _raise_for_leonardo_response(dl)
+        head = dl.content[:256].lstrip().lower()
+        if not dl.content or head.startswith((b"<!doctype", b"<html", b'{"error"', b'{"detail"')):
+            raise LeonardoUnavailable("Leonardo upscaler returned an invalid or empty image payload.")
         return dl.content, {
             "provider": "Leonardo v2",
             "model": LEONARDO_ENHANCE_MODEL,
@@ -477,6 +483,9 @@ def _generate_v2_with_model(
         polled = poll_generation(gen_id, api_key=key, client=http)
         dl = http.get(polled["media_url"])
         _raise_for_leonardo_response(dl)
+        head = dl.content[:256].lstrip().lower()
+        if not dl.content or head.startswith((b"<!doctype", b"<html", b'{"error"', b'{"detail"')):
+            raise LeonardoUnavailable("Leonardo media URL returned an invalid or empty payload.")
         return dl.content, {
             "provider": "Leonardo v2",
             "model": model,

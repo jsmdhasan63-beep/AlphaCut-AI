@@ -260,7 +260,11 @@ def _probe_cpu_and_gpu_static() -> dict[str, Any]:
                     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub) as gk:
                         desc = str(winreg.QueryValueEx(gk, "DriverDesc")[0]).strip()
                         try:
-                            mem_b = int(winreg.QueryValueEx(gk, "HardwareInformation.qwMemorySize")[0])
+                            mem_raw, _ = winreg.QueryValueEx(gk, "HardwareInformation.qwMemorySize")
+                            if isinstance(mem_raw, bytes):
+                                mem_b = int.from_bytes(mem_raw, "little")
+                            else:
+                                mem_b = int(mem_raw)
                             mem_gb = round(mem_b / float(1024**3), 2)
                         except Exception:
                             mem_gb = 0.0
@@ -527,7 +531,45 @@ def nvidia_local_status() -> dict[str, Any]:
         dl_job = dict(_DOWNLOAD_STATE)
         last_act = dict(_LAST_ACTIVATION)
 
+    bolt_role = str(bolt_entry.get("role") or "Fast")
+    vl_role = str(vl_entry.get("role") or "Better")
+    bolt_gib = float(bolt_entry.get("approx_gib") or 6.71)
+    vl_gib = float(vl_entry.get("approx_gib") or 16.26)
+    bolt_badge = "Installed locally" if bolt_present else "Weights not downloaded"
+    vl_badge = "Installed locally" if vl_present else "Weights not downloaded"
+
     caps = detect_system_capabilities()
+
+    fast_dict = {
+        "id": fast_id,
+        "role": bolt_role,
+        "hf_repo": str(bolt_entry.get("hf_repo") or s.nvidia_fast_repo),
+        "endpoint": str(bolt_entry.get("endpoint") or s.nvidia_bolt_base_url),
+        "local_dir": str(bolt_default),
+        "custom_path": bolt_custom,
+        "resolved_path": bolt_resolved,
+        "weights_present": bolt_present,
+        "active": active_model == fast_id,
+        "approx_gib": bolt_gib,
+        "status_badge": bolt_badge,
+        "download_endpoint": "/api/nvidia/download",
+        "compatibility": caps["models"][fast_id],
+    }
+    better_dict = {
+        "id": better_id,
+        "role": vl_role,
+        "hf_repo": str(vl_entry.get("hf_repo") or better_id),
+        "endpoint": str(vl_entry.get("endpoint") or s.nvidia_vl_base_url),
+        "local_dir": str(vl_default),
+        "custom_path": vl_custom,
+        "resolved_path": vl_resolved,
+        "weights_present": vl_present,
+        "active": active_model == better_id,
+        "approx_gib": vl_gib,
+        "status_badge": vl_badge,
+        "download_endpoint": "/api/nvidia/download",
+        "compatibility": caps["models"][better_id],
+    }
 
     return {
         "enabled": bool(s.nvidia_local_enabled),
@@ -545,30 +587,9 @@ def nvidia_local_status() -> dict[str, Any]:
         "auto_activation": last_act,
         "download_job": dl_job,
         "capabilities": caps,
-        "fast_model": {
-            "id": fast_id,
-            "hf_repo": s.nvidia_fast_repo,
-            "endpoint": s.nvidia_bolt_base_url,
-            "local_dir": str(bolt_default),
-            "custom_path": bolt_custom,
-            "resolved_path": bolt_resolved,
-            "weights_present": bolt_present,
-            "active": active_model == fast_id,
-            "approx_gib": 6.71,
-            "compatibility": caps["models"][fast_id],
-        },
-        "better_model": {
-            "id": better_id,
-            "hf_repo": better_id,
-            "endpoint": s.nvidia_vl_base_url,
-            "local_dir": str(vl_default),
-            "custom_path": vl_custom,
-            "resolved_path": vl_resolved,
-            "weights_present": vl_present,
-            "active": active_model == better_id,
-            "approx_gib": 16.26,
-            "compatibility": caps["models"][better_id],
-        },
+        "manifest_models": [fast_dict, better_dict],
+        "fast_model": fast_dict,
+        "better_model": better_dict,
     }
 
 
@@ -674,6 +695,7 @@ def start_download_missing_models(
             "error": None,
             "message": f"Installing remaining model(s): {', '.join(targets)}",
         })
+    _notify_model_change()
 
     def _worker() -> None:
         try:
@@ -688,7 +710,6 @@ def start_download_missing_models(
                     except NvidiaLocalError:
                         continue
             updated = nvidia_local_status()
-            _notify_model_change()
             act_note = f" Auto-activated {activated_info['model_id']}." if activated_info else ""
             with _DOWNLOAD_LOCK:
                 _DOWNLOAD_STATE.update({
@@ -698,6 +719,7 @@ def start_download_missing_models(
                     "error": None,
                     "message": f"Installed cleanly ({updated['installed_ratio']}).{act_note}",
                 })
+            _notify_model_change()
         except Exception as exc:
             with _DOWNLOAD_LOCK:
                 _DOWNLOAD_STATE.update({
@@ -705,6 +727,7 @@ def start_download_missing_models(
                     "error": str(exc),
                     "message": str(exc),
                 })
+            _notify_model_change()
 
     if run_async:
         Thread(target=_worker, daemon=True).start()

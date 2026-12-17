@@ -10,6 +10,7 @@ import httpx
 from PIL import Image
 
 from .config import get_settings
+from .cutout_engine import decode_image_rgba
 
 BRIA_BASE_URL = "https://engine.prod.bria-api.com"
 BRIA_REMOVE_BG_WEB_URL = "https://remove-bg.bria.ai/"
@@ -46,7 +47,7 @@ def _safe_error(exc: Exception) -> str:
 
 
 def _normalize_image_b64(image_bytes: bytes) -> tuple[str, int, int]:
-    im = Image.open(BytesIO(image_bytes)).convert("RGBA")
+    im, _ = decode_image_rgba(image_bytes)
     w, h = im.size
     buf = BytesIO()
     im.save(buf, format="PNG")
@@ -93,7 +94,11 @@ def _extract_bria_image_bytes(http: httpx.Client, body: dict[str, Any], headers:
 
     dl = http.get(result_url)
     dl.raise_for_status()
-    return dl.content, result_url
+    content = dl.content
+    head = content[:256].lstrip().lower()
+    if not content or head.startswith((b"<!doctype", b"<html", b'{"error"', b'{"detail"')):
+        raise BriaUnavailable("Bria output download returned an invalid or empty media payload.")
+    return content, result_url
 
 
 def enhance_image_bria(

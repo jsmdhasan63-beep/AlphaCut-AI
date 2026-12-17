@@ -7,12 +7,15 @@ from ctypes import wintypes
 import gc
 import os
 import platform
+import shutil
+import struct
 import subprocess
+import tempfile
 from threading import RLock
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageFile, ImageFilter, ImageOps
 from scipy import ndimage
 
 from .config import get_settings
@@ -98,11 +101,11 @@ def _detect_system_memory_gb() -> tuple[float, float]:
         return 8.0, 4.0
 
 
-@lru_cache(maxsize=1)
-def _probe_nvidia_smi() -> tuple[str | None, float | None]:
+def _probe_nvidia_smi() -> tuple[str | None, float | None, float | None]:
+    """Query NVIDIA GPU name, total VRAM (GB), and live free VRAM (GB)."""
     try:
         proc = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            ["nvidia-smi", "--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"],
             capture_output=True,
             text=True,
             timeout=2,
@@ -110,23 +113,66 @@ def _probe_nvidia_smi() -> tuple[str | None, float | None]:
         )
         if proc.returncode == 0 and proc.stdout.strip():
             line = proc.stdout.strip().splitlines()[0]
-            name, _, mem_mb = line.partition(",")
-            mem_val = float(mem_mb.strip())
-            return name.strip(), round(mem_val / 1024.0, 2)
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) >= 3:
+                return parts[0], round(float(parts[1]) / 1024.0, 2), round(float(parts[2]) / 1024.0, 2)
+            if len(parts) == 2:
+                total_gb = round(float(parts[1]) / 1024.0, 2)
+                return parts[0], total_gb, None
+    except Exception:
+        pass
+    return None, None, None
+
+
+@lru_cache(maxsize=1)
+def _probe_windows_display_gpu() -> tuple[str | None, float | None]:
+    """Detect discrete/integrated GPU VRAM from Windows registry when DirectML is available without CUDA."""
+    if os.name != "nt":
+        return None, None
+    try:
+        import winreg
+        best_name: str | None = None
+        best_gb = -1.0
+        for idx in range(8):
+            sub = rf"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{idx:04d}"
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub) as gk:
+                    desc = str(winreg.QueryValueEx(gk, "DriverDesc")[0]).strip()
+                    try:
+                        mem_raw, _ = winreg.QueryValueEx(gk, "HardwareInformation.qwMemorySize")
+                        mem_b = int.from_bytes(mem_raw, "little") if isinstance(mem_raw, bytes) else int(mem_raw)
+                        mem_gb = round(mem_b / float(1024**3), 2)
+                    except Exception:
+                        mem_gb = 0.0
+                    if mem_gb > best_gb:
+                        best_gb = mem_gb
+                        best_name = desc
+            except OSError:
+                break
+        if best_name and best_gb > 0:
+            return best_name, best_gb
     except Exception:
         pass
     return None, None
 
 
-def _detect_gpu_vram(override_gb: float = 0.0) -> tuple[str | None, float | None]:
-    """Detect NVIDIA/discrete VRAM when available without failing in CPU sandboxes."""
+def _detect_gpu_vram(override_gb: float = 0.0, *, gpu_accelerated: bool = False) -> tuple[str | None, float | None, float | None]:
+    """Detect GPU name, total VRAM (GB), and free VRAM (GB) without failing in CPU sandboxes."""
     if override_gb and override_gb > 0:
-        return "Configured GPU Tier", round(float(override_gb), 2)
-    return _probe_nvidia_smi()
+        val = round(float(override_gb), 2)
+        return "Configured GPU Tier", val, val
+    name, total_gb, free_gb = _probe_nvidia_smi()
+    if name:
+        return name, total_gb, free_gb
+    if gpu_accelerated:
+        dml_name, dml_vram = _probe_windows_display_gpu()
+        if dml_name:
+            return dml_name, dml_vram, dml_vram
+    return None, None, None
 
 
 def detect_hardware_profile() -> dict[str, Any]:
-    """Select GPU/DirectML/CUDA or system-memory execution tier and safe bounds."""
+    """Select GPU/DirectML/CUDA or system-memory execution tier and safe VRAM/RAM bounds."""
     settings = get_settings()
     try:
         import onnxruntime as ort
@@ -148,10 +194,10 @@ def detect_hardware_profile() -> dict[str, Any]:
 
     active_provider = ordered[0]
     gpu_accelerated = active_provider in _GPU_PROVIDERS
-    gpu_name, vram_gb = _detect_gpu_vram(settings.alphacut_vram_gb)
+    gpu_name, vram_gb, vram_free_gb = _detect_gpu_vram(settings.alphacut_vram_gb, gpu_accelerated=gpu_accelerated)
     total_ram_gb, avail_ram_gb = _detect_system_memory_gb()
 
-    # Enforce VRAM / system-memory operating tiers cleanly (4GB min, 6-8GB recommended, 12-16GB+ batch).
+    # Use total VRAM for tier classification, and bound runtime dimensions against live free VRAM / RAM to avoid OOM.
     effective_vram = vram_gb if vram_gb is not None else (6.0 if gpu_accelerated else 0.0)
     if effective_vram >= 12.0:
         tier = "12gb+-batch"
@@ -174,14 +220,34 @@ def detect_hardware_profile() -> dict[str, Any]:
         recommended_upscale_cap = 2560 if avail_ram_gb >= 6.0 else 1920
         batch_capable = False
 
+    if vram_free_gb is not None and vram_free_gb > 0:
+        if vram_free_gb < 1.8:
+            max_dimension = min(max_dimension, 1280)
+            recommended_upscale_cap = min(recommended_upscale_cap, 1920)
+            batch_capable = False
+        elif vram_free_gb < 3.5:
+            max_dimension = min(max_dimension, 1600)
+            recommended_upscale_cap = min(recommended_upscale_cap, 2400)
+
+    if active_provider == "CUDAExecutionProvider":
+        execution_mode = "gpu-cuda"
+    elif active_provider == "DmlExecutionProvider":
+        execution_mode = "gpu-dml"
+    elif gpu_accelerated:
+        execution_mode = "gpu-accelerated"
+    else:
+        execution_mode = "system-memory"
+
     return {
         "os": platform.system(),
         "execution_providers": ordered,
         "available_ort_providers": raw_providers,
         "active_provider": active_provider,
+        "execution_mode": execution_mode,
         "gpu_accelerated": gpu_accelerated,
         "gpu_name": gpu_name or ("System CPU / Memory" if not gpu_accelerated else active_provider),
         "vram_gb": vram_gb,
+        "vram_free_gb": vram_free_gb,
         "system_ram_gb": total_ram_gb,
         "available_ram_gb": avail_ram_gb,
         "tier": tier,
@@ -191,16 +257,51 @@ def detect_hardware_profile() -> dict[str, Any]:
     }
 
 
-def _get_session(model_name: str, providers: tuple[str, ...]) -> tuple[Any, list[str]]:
-    """Load and cache rembg ONNX session, falling back cleanly to CPUExecutionProvider."""
+def _build_session_options(profile: dict[str, Any] | None = None) -> Any:
+    """Create memory-safe ONNX Runtime SessionOptions tuned for GPU VRAM / CPU stability."""
+    try:
+        import onnxruntime as ort
+        opts = ort.SessionOptions()
+        opts.enable_mem_pattern = True
+        opts.enable_cpu_mem_arena = True
+        return opts
+    except Exception:
+        return None
+
+
+def _evict_other_sessions(keep_key: tuple[str, tuple[str, ...]] | None = None) -> None:
+    """Release other cached ONNX sessions so heavy weights do not co-reside and exhaust VRAM."""
+    removed = False
+    with _SESSION_LOCK:
+        for k in list(_SESSIONS.keys()):
+            if keep_key is not None and k == keep_key:
+                continue
+            _SESSIONS.pop(k, None)
+            removed = True
+    if removed:
+        gc.collect()
+
+
+def _get_session(model_name: str, providers: tuple[str, ...], profile: dict[str, Any] | None = None) -> tuple[Any, list[str]]:
+    """Load and cache rembg ONNX session with VRAM-safe eviction and clean CPU fallback."""
     from rembg import new_session
 
     cache_key = (model_name, providers)
+    vram_total = float((profile or {}).get("vram_gb") or 0.0)
+    avail_ram = float((profile or {}).get("available_ram_gb") or 8.0)
+    tight_memory = (vram_total > 0 and vram_total < 10.0) or avail_ram < 6.0
+    sess_opts = _build_session_options(profile)
+
     with _SESSION_LOCK:
         if cache_key in _SESSIONS:
             return _SESSIONS[cache_key], list(providers)
+        if tight_memory:
+            _evict_other_sessions(keep_key=cache_key)
+        kwargs: dict[str, Any] = {"providers": list(providers)}
+        if sess_opts is not None:
+            kwargs["sess_options"] = sess_opts
         try:
-            session = new_session(model_name, providers=list(providers))
+            session = new_session(model_name, **kwargs)
             _SESSIONS[cache_key] = session
             return session, list(providers)
         except Exception:
@@ -208,7 +309,10 @@ def _get_session(model_name: str, providers: tuple[str, ...]) -> tuple[Any, list
                 raise
             cpu_key = (model_name, ("CPUExecutionProvider",))
             if cpu_key not in _SESSIONS:
-                _SESSIONS[cpu_key] = new_session(model_name, providers=["CPUExecutionProvider"])
+                cpu_kwargs: dict[str, Any] = {"providers": ["CPUExecutionProvider"]}
+                if sess_opts is not None:
+                    cpu_kwargs["sess_options"] = sess_opts
+                _SESSIONS[cpu_key] = new_session(model_name, **cpu_kwargs)
             return _SESSIONS[cpu_key], ["CPUExecutionProvider"]
 
 
@@ -223,25 +327,74 @@ def _resize_to_max_dim(image: Image.Image, max_dim: int) -> tuple[Image.Image, b
 
 
 def _run_onnx_cutout(image: Image.Image, quality: str, profile: dict[str, Any]) -> tuple[Image.Image, list[str], str]:
-    """Run local rembg inference with GPU/memory staging. No geometric fallback masks are permitted."""
+    """Run local rembg inference GPU-first with VRAM OOM retry and CPU fallback (zero geometric masks)."""
     from rembg import remove
 
     settings = get_settings()
     model_name = _resolve_onnx_model(quality)
     orig_w, orig_h = image.size
-    staged, was_scaled = _resize_to_max_dim(image, int(profile["max_dimension"]))
-    staged_rgba = staged.convert("RGBA")
+    max_dim = int(profile["max_dimension"])
+    staged, was_scaled = _resize_to_max_dim(image, max_dim)
 
-    buf = BytesIO()
-    staged_rgba.save(buf, format="PNG")
-    raw_bytes = buf.getvalue()
+    def _encode(im: Image.Image) -> bytes:
+        b = BytesIO()
+        im.convert("RGBA").save(b, format="PNG")
+        return b.getvalue()
 
-    session, active_providers = _get_session(model_name, tuple(profile["execution_providers"]))
-    kwargs: dict[str, Any] = {"session": session}
-    if quality == "Better" and settings.offline_alpha_matting:
-        kwargs["alpha_matting"] = True
+    def _run_remove(sess: Any, img_bytes: bytes, use_matting: bool) -> bytes:
+        if use_matting:
+            try:
+                return remove(img_bytes, session=sess, alpha_matting=True)
+            except Exception:
+                # PyMatting can fail on flat/uniform or fully opaque frames; keep the same ONNX model without matting.
+                return remove(img_bytes, session=sess)
+        return remove(img_bytes, session=sess)
 
-    result_bytes = remove(raw_bytes, **kwargs)
+    # Upscale tiny images cleanly for ONNX stride stability, then map mask back to original size.
+    infer_img = staged
+    if min(infer_img.size) < 128:
+        scale_up = 128.0 / float(max(1, min(infer_img.size)))
+        up_size = (max(128, round(infer_img.width * scale_up)), max(128, round(infer_img.height * scale_up)))
+        infer_img = infer_img.resize(up_size, Image.Resampling.LANCZOS)
+        was_scaled = True
+
+    raw_bytes = _encode(infer_img)
+    session, active_providers = _get_session(model_name, tuple(profile["execution_providers"]), profile=profile)
+    want_matting = quality == "Better" and bool(settings.offline_alpha_matting)
+
+    try:
+        result_bytes = _run_remove(session, raw_bytes, want_matting)
+    except Exception:
+        result_bytes = None
+        if active_providers != ["CPUExecutionProvider"]:
+            # GPU/VRAM failure during inference: clear sessions, downscale safely on GPU, then fall back to CPU.
+            _evict_other_sessions()
+            safe_dim = min(max_dim, 1280)
+            if safe_dim < max_dim:
+                staged, was_scaled = _resize_to_max_dim(image, safe_dim)
+                raw_bytes = _encode(staged)
+            try:
+                session, active_providers = _get_session(model_name, tuple(profile["execution_providers"]), profile=profile)
+                result_bytes = _run_remove(session, raw_bytes, want_matting)
+            except Exception:
+                try:
+                    _evict_other_sessions()
+                    session, active_providers = _get_session(model_name, ("CPUExecutionProvider",), profile=profile)
+                    result_bytes = _run_remove(session, raw_bytes, want_matting)
+                except Exception:
+                    result_bytes = None
+
+        if result_bytes is None:
+            fast_model = _resolve_onnx_model("Fast")
+            if model_name != fast_model:
+                # Recover cleanly using standard ONNX segmentation model if deformable ASPP fails on a shape/op.
+                _evict_other_sessions()
+                session, active_providers = _get_session(fast_model, tuple(profile["execution_providers"]), profile=profile)
+                result_bytes = _run_remove(session, raw_bytes, False)
+                model_name = fast_model
+            else:
+                raise
+
     cutout_rgba = Image.open(BytesIO(result_bytes)).convert("RGBA")
 
     if was_scaled:
@@ -310,6 +463,86 @@ def _enhance_rgba(image: Image.Image, upscale_factor: float = 2.0, preserve_alph
     return enhanced_rgb.convert("RGBA"), actual_scale
 
 
+_ASPECT_RATIOS: dict[str, float] = {
+    "1:1": 1.0,
+    "16:9": 16.0 / 9.0,
+    "9:16": 9.0 / 16.0,
+    "4:5": 4.0 / 5.0,
+    "5:4": 5.0 / 4.0,
+    "4:3": 4.0 / 3.0,
+    "3:4": 3.0 / 4.0,
+}
+
+
+def detect_aspect_ratio_label(width: int, height: int) -> str:
+    """Return closest standard aspect ratio label within 3.5% tolerance, else 'Original'."""
+    if width <= 0 or height <= 0:
+        return "Original"
+    actual = width / float(height)
+    best_label = "Original"
+    best_diff = 0.035
+    for label, ratio in _ASPECT_RATIOS.items():
+        rel_diff = abs(actual - ratio) / ratio
+        if rel_diff <= best_diff:
+            best_diff = rel_diff
+            best_label = label
+    return best_label
+
+
+def decode_image_rgba(image_bytes: bytes) -> tuple[Image.Image, str]:
+    """Decode PNG/JPG/WEBP (RGBA, LA, P, RGB, CMYK, I;16, EXIF, animated) cleanly to RGBA."""
+    if not image_bytes:
+        raise CutoutError("No image data supplied.")
+    prev_trunc = ImageFile.LOAD_TRUNCATED_IMAGES
+    try:
+        ImageFile.LOAD_TRUNCATED_IMAGES = True
+        im = Image.open(BytesIO(image_bytes))
+        fmt = (im.format or "PNG").upper()
+        if getattr(im, "is_animated", False):
+            im.seek(0)
+        im.load()
+        if im.mode in {"I;16", "I;16B", "I;16L", "I"}:
+            arr = np.asarray(im, dtype=np.float32)
+            scaled = np.clip(arr / 257.0, 0.0, 255.0).astype(np.uint8)
+            im = Image.fromarray(scaled, mode="L")
+        elif im.mode in {"P", "PA", "LA", "CMYK", "YCbCr", "1", "L"}:
+            im = im.convert("RGBA")
+        try:
+            im = ImageOps.exif_transpose(im)
+        except Exception:
+            pass
+        if im.mode != "RGBA":
+            im = im.convert("RGBA")
+        return im, fmt
+    except CutoutError:
+        raise
+    except Exception as exc:
+        raise CutoutError(f"Unreadable or unsupported image file ({exc}).") from exc
+    finally:
+        ImageFile.LOAD_TRUNCATED_IMAGES = prev_trunc
+
+
+def frame_to_aspect_ratio(image: Image.Image, target_ratio: str) -> Image.Image:
+    """Center fit-to-fill crop only when user picks a distinct aspect ratio (> 3.5% difference)."""
+    label = (target_ratio or "Original").strip()
+    ratio = _ASPECT_RATIOS.get(label)
+    if ratio is None:
+        return image
+    w, h = image.size
+    if w <= 0 or h <= 0:
+        return image
+    current = w / float(h)
+    if abs(current - ratio) / ratio <= 0.035:
+        return image
+    if current > ratio:
+        crop_w = max(1, round(h * ratio))
+        left = max(0, (w - crop_w) // 2)
+        return image.crop((left, 0, left + crop_w, h))
+    crop_h = max(1, round(w / ratio))
+    top = max(0, (h - crop_h) // 2)
+    return image.crop((0, top, w, top + crop_h))
+
+
 def enhance_image_local(
     image_bytes: bytes,
     upscale_factor: float = 2.0,
@@ -329,7 +562,7 @@ def enhance_image_local(
         client=nvidia_client,
     )
     try:
-        src = Image.open(BytesIO(image_bytes)).convert("RGBA")
+        src, src_fmt = decode_image_rgba(image_bytes)
         enhanced, actual_scale = _enhance_rgba(
             src,
             upscale_factor=upscale_factor,
@@ -343,6 +576,7 @@ def enhance_image_local(
             gc.collect()
         return out.getvalue(), {
             "method": "local-gpu-enhance",
+            "source_format": src_fmt,
             "scale_applied": actual_scale,
             "width": enhanced.size[0],
             "height": enhanced.size[1],
@@ -353,6 +587,8 @@ def enhance_image_local(
             "nvidia_active": nv["available"],
             "nvidia_guidance": nv.get("guidance"),
         }
+    except CutoutError:
+        raise
     except Exception as exc:
         raise CutoutError(f"Local image enhancement failed: {exc}") from exc
 
@@ -401,6 +637,7 @@ def process_image_local(
     image_bytes: bytes,
     quality: str = "Fast",
     backdrop: str = "Alpha",
+    aspect_ratio: str = "Original",
     *,
     nvidia_client: Any = None,
 ) -> tuple[bytes, dict[str, Any]]:
@@ -416,7 +653,8 @@ def process_image_local(
         client=nvidia_client,
     )
     try:
-        src = Image.open(BytesIO(image_bytes)).convert("RGBA")
+        src, src_fmt = decode_image_rgba(image_bytes)
+        detected_ratio = detect_aspect_ratio_label(src.size[0], src.size[1])
         boundary = _analyze_boundary_complexity(src)
         if quality == "Upscale / Clean":
             alpha_min = int(np.asarray(src.getchannel("A"), dtype=np.uint8).min())
@@ -433,20 +671,27 @@ def process_image_local(
                 clean_alpha_edges=True,
                 max_cap=int(profile["recommended_upscale_cap"]),
             )
+            framed = frame_to_aspect_ratio(enhanced_img, aspect_ratio)
             buf = BytesIO()
-            enhanced_img.save(buf, format="PNG", optimize=True)
+            framed.save(buf, format="PNG", optimize=True)
             result_png = composite_rgba(buf.getvalue(), backdrop)
             return result_png, {
                 "quality": "Upscale / Clean",
                 "model": used_model,
+                "source_format": src_fmt,
+                "detected_aspect_ratio": detected_ratio,
+                "aspect_ratio": aspect_ratio or "Original",
                 "alpha_matting": False,
                 "boundary": boundary,
                 "providers": providers,
+                "active_provider": providers[0] if providers else profile["active_provider"],
+                "execution_mode": profile["execution_mode"],
+                "gpu_fallback_used": profile["gpu_accelerated"] and providers == ["CPUExecutionProvider"],
                 "tier": profile["tier"],
-                "gpu_accelerated": profile["gpu_accelerated"],
+                "gpu_accelerated": providers[0] in _GPU_PROVIDERS if providers else profile["gpu_accelerated"],
                 "scale_applied": actual_scale,
-                "width": enhanced_img.size[0],
-                "height": enhanced_img.size[1],
+                "width": framed.size[0],
+                "height": framed.size[1],
                 "nvidia_model": nv["model"],
                 "nvidia_active": nv["available"],
                 "nvidia_guidance": nv.get("guidance"),
@@ -455,19 +700,26 @@ def process_image_local(
         cutout_img, providers, used_model = _run_onnx_cutout(src, quality, profile)
         if boundary["scene_complexity"] == "complex":
             cutout_img = _refine_alpha_edges(cutout_img, boundary["scene_complexity"])
+        framed = frame_to_aspect_ratio(cutout_img, aspect_ratio)
         out = BytesIO()
-        cutout_img.save(out, format="PNG", optimize=True)
+        framed.save(out, format="PNG", optimize=True)
         result_png = composite_rgba(out.getvalue(), backdrop)
         return result_png, {
             "quality": quality,
             "model": used_model,
+            "source_format": src_fmt,
+            "detected_aspect_ratio": detected_ratio,
+            "aspect_ratio": aspect_ratio or "Original",
             "alpha_matting": quality == "Better" and bool(get_settings().offline_alpha_matting),
             "boundary": boundary,
             "providers": providers,
+            "active_provider": providers[0] if providers else profile["active_provider"],
+            "execution_mode": profile["execution_mode"],
+            "gpu_fallback_used": profile["gpu_accelerated"] and providers == ["CPUExecutionProvider"],
             "tier": profile["tier"],
-            "gpu_accelerated": profile["gpu_accelerated"],
-            "width": cutout_img.size[0],
-            "height": cutout_img.size[1],
+            "gpu_accelerated": providers[0] in _GPU_PROVIDERS if providers else profile["gpu_accelerated"],
+            "width": framed.size[0],
+            "height": framed.size[1],
             "nvidia_model": nv["model"],
             "nvidia_active": nv["available"],
             "nvidia_guidance": nv.get("guidance"),
@@ -484,9 +736,118 @@ def composite_rgba(png_bytes: bytes, backdrop: str) -> bytes:
         return png_bytes
     if backdrop not in colors:
         raise CutoutError("Unsupported backdrop")
-    foreground = Image.open(BytesIO(png_bytes)).convert("RGBA")
+    foreground, _ = decode_image_rgba(png_bytes)
     bg = Image.new("RGBA", foreground.size, colors[backdrop])
     bg.alpha_composite(foreground)
     out = BytesIO()
     bg.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()
+
+
+def probe_video_dimensions(raw_bytes: bytes, filename: str = "") -> tuple[int, int] | None:
+    """Detect natural pixel (width, height) of MP4/MOV/WEBM clips purely from binary headers or ffprobe."""
+    if not raw_bytes or len(raw_bytes) < 8:
+        return None
+    ext = os.path.splitext(filename or "")[1].lower()
+    # 1. Pure-Python ISO BMFF tkhd scan for MP4 / MOV
+    if ext in {".mp4", ".mov", ""} or b"ftyp" in raw_bytes[:64] or b"moov" in raw_bytes:
+        pos = 0
+        while True:
+            idx = raw_bytes.find(b"tkhd", pos)
+            if idx < 0:
+                break
+            payload = idx + 4
+            if payload < len(raw_bytes):
+                version = raw_bytes[payload]
+                dim_off = payload + (88 if version == 1 else 76)
+                if dim_off + 8 <= len(raw_bytes):
+                    w_fp, h_fp = struct.unpack(">II", raw_bytes[dim_off : dim_off + 8])
+                    w, h = int(w_fp >> 16), int(h_fp >> 16)
+                    if 16 <= w <= 16384 and 16 <= h <= 16384:
+                        return w, h
+            pos = idx + 4
+
+    # 2. Pure-Python EBML PixelWidth (0xB0) / PixelHeight (0xBA) scan for WEBM
+    if ext == ".webm" or raw_bytes.startswith(b"\x1a\x45\xdf\xa3"):
+        pos = 0
+        while True:
+            idx = raw_bytes.find(b"\xb0", pos)
+            if idx < 0 or idx + 4 >= len(raw_bytes):
+                break
+            sz_b = raw_bytes[idx + 1]
+            if 0x81 <= sz_b <= 0x84:
+                nbytes = sz_b & 0x7F
+                w_end = idx + 2 + nbytes
+                if w_end + 3 <= len(raw_bytes) and raw_bytes[w_end] == 0xBA:
+                    h_sz = raw_bytes[w_end + 1]
+                    if 0x81 <= h_sz <= 0x84:
+                        hn = h_sz & 0x7F
+                        h_end = w_end + 2 + hn
+                        if h_end <= len(raw_bytes):
+                            w = int.from_bytes(raw_bytes[idx + 2 : w_end], "big")
+                            h = int.from_bytes(raw_bytes[w_end + 2 : h_end], "big")
+                            if 16 <= w <= 16384 and 16 <= h <= 16384:
+                                return w, h
+            pos = idx + 1
+
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe:
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=ext or ".mp4") as tmp:
+                tmp.write(raw_bytes)
+                tmp_path = tmp.name
+            proc = subprocess.run(
+                [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", tmp_path],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            if proc.returncode == 0 and "x" in proc.stdout:
+                parts = proc.stdout.strip().splitlines()[0].split("x", 1)
+                w, h = int(parts[0]), int(parts[1])
+                if 16 <= w <= 16384 and 16 <= h <= 16384:
+                    return w, h
+        except Exception:
+            pass
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+    return None
+
+
+def extract_video_first_frame(raw_bytes: bytes, suffix: str = ".mp4") -> bytes | None:
+    """Extract first video frame as PNG when ffmpeg is present on PATH; returns None cleanly otherwise."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or not raw_bytes:
+        return None
+    in_path = None
+    out_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix or ".mp4") as tmp_in:
+            tmp_in.write(raw_bytes)
+            in_path = tmp_in.name
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp_out:
+            out_path = tmp_out.name
+        proc = subprocess.run(
+            [ffmpeg, "-y", "-v", "error", "-i", in_path, "-vframes", "1", "-f", "image2", out_path],
+            capture_output=True,
+            timeout=12,
+        )
+        if proc.returncode == 0 and os.path.isfile(out_path):
+            data = open(out_path, "rb").read()
+            if data.startswith(b"\x89PNG"):
+                return data
+    except Exception:
+        return None
+    finally:
+        for p in (in_path, out_path):
+            if p and os.path.exists(p):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+    return None

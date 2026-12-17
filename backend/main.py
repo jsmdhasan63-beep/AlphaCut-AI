@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager, suppress
+from io import BytesIO
 from pathlib import Path
 import sys
 import uuid
@@ -7,13 +8,19 @@ import uuid
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import Image, ImageFile, ImageOps
 
 from .cleanup import cleanup_old_files
 from .config import ensure_user_env_file, get_app_data_dir, get_bundle_root, get_settings, get_user_env_path
 from .cutout_engine import (
     CutoutError,
     composite_rgba,
+    decode_image_rgba,
+    detect_aspect_ratio_label,
     detect_hardware_profile,
+    extract_video_first_frame,
+    frame_to_aspect_ratio,
+    probe_video_dimensions,
     process_image_local,
 )
 from .bria_client import BriaUnavailable, remove_background_bria
@@ -46,6 +53,7 @@ from .ai_providers import (
     smart_switch_status,
     sync_available_models,
 )
+from .providers_client import _run_nvidia_nim
 from .supabase_client import (
     CloudStorageError,
     CloudStorageLimitError,
@@ -134,6 +142,62 @@ def sync_models():
     return sync_available_models(force_live=True)
 
 
+_IMAGE_MIME_ALLOW = {
+    "image/png",
+    "image/x-png",
+    "image/jpeg",
+    "image/jpg",
+    "image/pjpeg",
+    "image/webp",
+    "image/x-webp",
+    "application/octet-stream",
+    "binary/octet-stream",
+    "",
+}
+_IMAGE_EXT_ALLOW = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def _validate_image_upload(
+    raw: bytes,
+    filename: str | None,
+    content_type: str | None,
+    *,
+    allow_gif: bool = False,
+) -> tuple[str, int, int, str]:
+    """Validate uploaded image via MIME/extension aliases plus actual Pillow header decoding."""
+    if not raw:
+        raise HTTPException(400, "The uploaded image is empty.")
+    ctype = (content_type or "").split(";", 1)[0].strip().lower()
+    allowed_mimes = _IMAGE_MIME_ALLOW | ({"image/gif"} if allow_gif else set())
+    ext = Path(filename or "").suffix.lower()
+    allowed_exts = _IMAGE_EXT_ALLOW | ({".gif"} if allow_gif else set())
+    if ctype and not ctype.startswith("image/") and ctype not in allowed_mimes and ext not in allowed_exts:
+        raise HTTPException(415, "Upload PNG, JPG/JPEG, or WEBP image files.")
+    prev_trunc = ImageFile.LOAD_TRUNCATED_IMAGES
+    try:
+        ImageFile.LOAD_TRUNCATED_IMAGES = True
+        im = Image.open(BytesIO(raw))
+        fmt = (im.format or "").upper()
+        if getattr(im, "is_animated", False):
+            im.seek(0)
+        im.load()
+        try:
+            im = ImageOps.exif_transpose(im)
+        except Exception:
+            pass
+        w, h = im.size
+    except Exception as exc:
+        if ext and ext not in allowed_exts and ctype in {"", "application/octet-stream", "binary/octet-stream"}:
+            raise HTTPException(415, "Upload PNG, JPG/JPEG, or WEBP image files.") from exc
+        raise HTTPException(415, f"Corrupted or unsupported image payload ({exc}).") from exc
+    finally:
+        ImageFile.LOAD_TRUNCATED_IMAGES = prev_trunc
+    valid_fmts = {"PNG", "JPEG", "MPO", "WEBP"} | ({"GIF"} if allow_gif else set())
+    if fmt not in valid_fmts:
+        raise HTTPException(415, f"Unsupported image container '{fmt or 'unknown'}'. Upload PNG, JPG, or WEBP.")
+    return ("JPEG" if fmt == "MPO" else fmt), w, h, detect_aspect_ratio_label(w, h)
+
+
 @app.post("/api/cutout")
 async def cutout(
     file: UploadFile = File(...),
@@ -141,35 +205,56 @@ async def cutout(
     backdrop: str = Form("Alpha"),
     engine: str = Form(""),
     sub_model: str = Form(""),
+    aspect_ratio: str = Form("Original"),
 ):
-    if file.content_type not in {"image/png", "image/jpeg", "image/webp"}:
-        raise HTTPException(415, "Upload PNG, JPG, or WEBP image files.")
     raw = await file.read(25 * 1024 * 1024 + 1)
-    if not raw:
-        raise HTTPException(400, "The uploaded image is empty.")
     if len(raw) > 25 * 1024 * 1024:
         raise HTTPException(413, "Image must be 25 MB or smaller.")
+    src_fmt, src_w, src_h, detected_ratio = _validate_image_upload(raw, file.filename, file.content_type)
 
     s = get_settings()
     cleanup_old_files(DATA, s.auto_delete_hours)
 
     default_engine = "Groq" if quality == "Fast" else "Bria"
     selected_engine = (engine or "").strip() or default_engine
+    if selected_engine.lower() == "openrouter":
+        raise HTTPException(400, "OpenRouter runs strictly in AI Mode Better tier and cannot be used in cutout mode.")
     if selected_engine.lower() in {"kaggle", "nvidia online"} and quality != "Fast":
         raise HTTPException(400, "Kaggle-hosted NVIDIA models run ONLY in Fast Mode when internet is connected and are hidden in Better Mode.")
 
     result: bytes | None = None
     meta: dict = {}
+    nim_cutout_note: dict | None = None
+    if selected_engine.lower() == "nvidia nim" and s.nvidia_api_key.strip():
+        try:
+            nim_cutout_note = _run_nvidia_nim(
+                f"Analyze foreground cutout subject and edge regions for {quality} mode.",
+                mode="Better" if quality == "Better" else "Fast",
+                workflow="Smart Edit & Multi-Ref",
+                references=[raw],
+                model_override=sub_model or None,
+            )
+        except ProviderUnavailable:
+            nim_cutout_note = None
+
     if quality == "Better" and selected_engine.lower() in {"bria", "auto"} and s.bria_api_key.strip():
         try:
             bria_bytes, bria_meta = remove_background_bria(raw, prompt="High precision subject cutout")
-            result = composite_rgba(bria_bytes, backdrop)
+            bria_rgba, _ = decode_image_rgba(bria_bytes)
+            framed_bria = frame_to_aspect_ratio(bria_rgba, aspect_ratio)
+            buf = BytesIO()
+            framed_bria.save(buf, format="PNG", optimize=True)
+            result = composite_rgba(buf.getvalue(), backdrop)
             meta = {
                 "quality": "Better",
                 "model": bria_meta.get("model", "rmbg-2.0"),
                 "provider": "Bria",
                 "default_provider": "Bria",
                 "selected_engine": selected_engine,
+                "source_format": src_fmt,
+                "source_size": [src_w, src_h],
+                "detected_aspect_ratio": detected_ratio,
+                "aspect_ratio": aspect_ratio or "Original",
                 "alpha_matting": True,
                 "remove_bg_web": bria_meta.get("remove_bg_web"),
             }
@@ -179,11 +264,18 @@ async def cutout(
     if result is None:
         try:
             # Standalone local ONNX cutout and local enhancement run strictly locally; no cloud staging forced.
-            result, meta = process_image_local(raw, quality=quality, backdrop=backdrop)
+            result, meta = process_image_local(raw, quality=quality, backdrop=backdrop, aspect_ratio=aspect_ratio)
             meta["default_provider"] = default_engine
             meta["selected_engine"] = selected_engine
+            meta.setdefault("source_format", src_fmt)
+            meta.setdefault("detected_aspect_ratio", detected_ratio)
+            meta.setdefault("aspect_ratio", aspect_ratio or "Original")
             if sub_model.strip():
                 meta["selected_sub_model"] = sub_model.strip()
+            if nim_cutout_note:
+                meta["nvidia_nim_active"] = True
+                meta["nvidia_nim_model"] = nim_cutout_note.get("model")
+                meta["nvidia_nim_guidance"] = nim_cutout_note.get("directive")
         except CutoutError as e:
             raise HTTPException(503, str(e))
 
@@ -204,22 +296,24 @@ async def cutout(
 async def enhance(
     file: UploadFile = File(...),
     provider: str = Form("Auto"),
+    mode: str = Form("Fast"),
+    sub_model: str = Form(""),
+    aspect_ratio: str = Form("Original"),
+    backdrop: str = Form("Alpha"),
     upscale_factor: float = Form(2.0),
     preserve_alpha: bool = Form(True),
     prompt: str = Form(""),
 ):
-    if file.content_type not in {"image/png", "image/jpeg", "image/webp"}:
-        raise HTTPException(415, "Upload PNG, JPG, or WEBP image files.")
     s = get_settings()
     max_bytes = s.max_cloud_file_bytes
     raw = await file.read(max_bytes + 1)
-    if not raw:
-        raise HTTPException(400, "The uploaded image is empty.")
     if len(raw) > max_bytes:
         raise HTTPException(413, "File exceeds the 50 MB limit.")
+    _fmt, _w, _h, detected_ratio = _validate_image_upload(raw, file.filename, file.content_type)
 
     cleanup_old_files(DATA, s.auto_delete_hours)
 
+    effective_ratio = (aspect_ratio or "").strip() or "Original"
     try:
         result = enhance_image(
             raw,
@@ -227,17 +321,28 @@ async def enhance(
             upscale_factor=upscale_factor,
             preserve_alpha=preserve_alpha,
             prompt=prompt,
+            mode=mode,
+            aspect_ratio=effective_ratio,
+            backdrop=backdrop,
+            sub_model=sub_model or None,
         )
     except ProviderUnavailable as e:
         raise HTTPException(503, str(e))
 
+    result.setdefault("detected_aspect_ratio", detected_ratio)
     if not result.get("offline_fallback"):
-        record_job("enhance", "Fast", result.get("provider", provider), "completed", result.get("meta"))
+        record_job("enhance", mode, result.get("provider", provider), "completed", result.get("meta"))
     return result
 
 
 @app.post("/api/video/validate")
-async def video_validate(file: UploadFile = File(...), quality: str = Form("Fast"), engine: str = Form(""), sub_model: str = Form("")):
+async def video_validate(
+    file: UploadFile = File(...),
+    quality: str = Form("Fast"),
+    engine: str = Form(""),
+    sub_model: str = Form(""),
+    aspect_ratio: str = Form("Original"),
+):
     max_bytes = get_settings().max_video_bytes
     raw = await file.read(max_bytes + 1)
     try:
@@ -246,16 +351,55 @@ async def video_validate(file: UploadFile = File(...), quality: str = Form("Fast
         raise HTTPException(413 if len(raw) >= get_settings().max_video_bytes else 400, str(e))
     default_engine = "Groq" if quality == "Fast" else "Bria"
     selected_engine = (engine or "").strip() or default_engine
+    if selected_engine.lower() == "openrouter":
+        raise HTTPException(400, "OpenRouter runs strictly in AI Mode Better tier and cannot be used in video mode.")
     if selected_engine.lower() in {"kaggle", "nvidia online"} and quality != "Fast":
         raise HTTPException(400, "Kaggle-hosted NVIDIA models run ONLY in Fast Mode when internet is connected and are hidden in Better Mode.")
-    name = f"{uuid.uuid4().hex}_{Path(file.filename or 'clip').name}"
+    safe_name = Path(file.filename or "clip.mp4").name
+    name = f"{uuid.uuid4().hex}_{safe_name}"
     (DATA / name).write_bytes(raw)
-    nv = guide_with_nvidia(workspace="video", mode=quality, prompt=f"Video clip staged ({quality}): {Path(file.filename or 'clip').name}")
+    dims = probe_video_dimensions(raw, safe_name)
+    vid_w, vid_h = dims if dims else (0, 0)
+    detected_ratio = detect_aspect_ratio_label(vid_w, vid_h) if dims else "Original"
+    preview_url: str | None = None
+    frame_png = extract_video_first_frame(raw, Path(safe_name).suffix.lower() or ".mp4")
+    if frame_png:
+        if vid_w <= 0 or vid_h <= 0:
+            try:
+                f_img, _ = decode_image_rgba(frame_png)
+                vid_w, vid_h = f_img.size
+                detected_ratio = detect_aspect_ratio_label(vid_w, vid_h)
+            except Exception:
+                pass
+        frame_name = f"{uuid.uuid4().hex}_frame.png"
+        (DATA / frame_name).write_bytes(frame_png)
+        preview_url = f"/api/download/{frame_name}"
+    s = get_settings()
+    nim_video_note: dict | None = None
+    if selected_engine.lower() == "nvidia nim" and s.nvidia_api_key.strip():
+        try:
+            nim_video_note = _run_nvidia_nim(
+                f"Analyze motion cutout region and temporal boundaries for {quality} video clip: {safe_name}",
+                mode="Better" if quality == "Better" else "Fast",
+                workflow="Generate & Motion",
+                model_override=sub_model or None,
+            )
+        except ProviderUnavailable:
+            nim_video_note = None
+    nv = guide_with_nvidia(workspace="video", mode=quality, prompt=f"Video clip staged ({quality}): {safe_name}")
     frame_role = "fast-region-detection" if quality == "Fast" else ("upscale-refinement" if quality == "Upscale / Clean" else "frame-level-refinement")
+    resolved_ratio = (aspect_ratio or "").strip() or "Original"
+    if resolved_ratio.lower() in {"original", "auto"} and detected_ratio != "Original":
+        resolved_ratio = detected_ratio
     return {
         "ok": True,
         "staged": True,
         "quality": quality,
+        "width": vid_w or None,
+        "height": vid_h or None,
+        "detected_aspect_ratio": detected_ratio,
+        "aspect_ratio": resolved_ratio,
+        "preview_url": preview_url,
         "default_provider": default_engine,
         "selected_engine": selected_engine,
         "selected_sub_model": sub_model.strip() or None,
@@ -264,7 +408,10 @@ async def video_validate(file: UploadFile = File(...), quality: str = Form("Fast
         "nvidia_model": nv["model"],
         "nvidia_active": nv["available"],
         "nvidia_guidance": nv.get("guidance"),
-        "message": f"Video accepted and staged ({default_engine} default · {nv['model']}). Frame-by-frame alpha-video matting is not enabled in this build.",
+        "nvidia_nim_active": bool(nim_video_note),
+        "nvidia_nim_model": nim_video_note.get("model") if nim_video_note else None,
+        "nvidia_nim_guidance": nim_video_note.get("directive") if nim_video_note else None,
+        "message": f"Video accepted and staged ({selected_engine} · {nim_video_note['model'] if nim_video_note else nv['model']}). Frame-by-frame alpha-video matting is not enabled in this build.",
     }
 
 
@@ -307,17 +454,28 @@ def nvidia_activate(model_id: str = Form(...)):
         raise HTTPException(400, str(exc))
 
 
+_DOWNLOAD_MEDIA_TYPES = {
+    ".png": ("image/png", "alphacut-result.png"),
+    ".jpg": ("image/jpeg", "alphacut-result.jpg"),
+    ".jpeg": ("image/jpeg", "alphacut-result.jpg"),
+    ".webp": ("image/webp", "alphacut-result.webp"),
+    ".gif": ("image/gif", "alphacut-result.gif"),
+    ".mp4": ("video/mp4", "alphacut-result.mp4"),
+    ".webm": ("video/webm", "alphacut-result.webm"),
+    ".mov": ("video/quicktime", "alphacut-result.mov"),
+}
+
+
 @app.get("/api/download/{name}")
 def download(name: str, preview: bool = False):
     if Path(name).name != name:
         raise HTTPException(400, "Invalid file name")
     p = DATA / name
-    if not p.is_file():
-        raise HTTPException(404, "File not found")
+    if not p.is_file() or p.stat().st_size <= 0:
+        raise HTTPException(404, "File not found or empty")
     if not preview:
         record_download(name)
-    media = "video/mp4" if p.suffix.lower() == ".mp4" else "image/png"
-    out_name = "alphacut-result.mp4" if media == "video/mp4" else "alphacut-result.png"
+    media, out_name = _DOWNLOAD_MEDIA_TYPES.get(p.suffix.lower(), ("application/octet-stream", name))
     return FileResponse(p, media_type=media, filename=out_name)
 
 
@@ -405,8 +563,9 @@ async def ai_run(
     quantity: int = Form(1),
     negative_prompt: str = Form(""),
     upscale_factor: float = Form(2.0),
-    aspect_ratio: str = Form("1:1"),
+    aspect_ratio: str = Form("Original"),
     look: str = Form("kodak_film"),
+    media: UploadFile | None = File(default=None),
     references: list[UploadFile] = File(default=[]),
 ):
     if len(references) > 4:
@@ -414,16 +573,59 @@ async def ai_run(
     s = get_settings()
     max_bytes = s.max_cloud_file_bytes
     ref_bytes: list[bytes] = []
+    detected_ref_ratio: str | None = None
+    has_video_media_without_frame = False
+
+    if media is not None and (media.filename or "").strip():
+        m_name = media.filename or ""
+        m_ext = Path(m_name).suffix.lower()
+        m_type = (media.content_type or "").lower()
+        is_video_import = m_ext in {".mp4", ".mov", ".webm"} or m_type.startswith("video/")
+        if is_video_import:
+            vid_limit = s.max_video_bytes
+            m_data = await media.read(vid_limit + 1)
+            try:
+                validate_video(m_name, len(m_data))
+            except VideoRejected as exc:
+                raise HTTPException(413 if len(m_data) >= vid_limit else 400, str(exc))
+            dims = probe_video_dimensions(m_data, m_name)
+            if dims:
+                detected_ref_ratio = detect_aspect_ratio_label(dims[0], dims[1])
+            frame_png = extract_video_first_frame(m_data, m_ext or ".mp4")
+            if frame_png:
+                ref_bytes.append(frame_png)
+                if not detected_ref_ratio or detected_ref_ratio == "Original":
+                    f_im, _ = decode_image_rgba(frame_png)
+                    detected_ref_ratio = detect_aspect_ratio_label(f_im.width, f_im.height)
+            else:
+                has_video_media_without_frame = True
+        else:
+            m_data = await media.read(25 * 1024 * 1024 + 1)
+            if len(m_data) > 25 * 1024 * 1024:
+                raise HTTPException(413, "Imported image must be 25 MB or smaller.")
+            _fmt, _w, _h, m_ratio = _validate_image_upload(m_data, m_name, media.content_type, allow_gif=True)
+            detected_ref_ratio = m_ratio
+            ref_bytes.append(m_data)
+
     for ref in references:
-        if ref.content_type not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
-            raise HTTPException(415, "Reference files must be images.")
         data = await ref.read(max_bytes + 1)
         if len(data) > max_bytes:
             raise HTTPException(413, "Each reference file must be 50 MB or smaller.")
+        _fmt, _w, _h, ratio_label = _validate_image_upload(data, ref.filename, ref.content_type, allow_gif=True)
+        if detected_ref_ratio is None:
+            detected_ref_ratio = ratio_label
         ref_bytes.append(data)
 
+    effective_aspect_ratio = (aspect_ratio or "").strip() or "Original"
+    if effective_aspect_ratio.lower() in {"original", "auto"} and detected_ref_ratio and detected_ref_ratio != "Original":
+        effective_aspect_ratio = detected_ref_ratio
+
     if not prompt.strip() and not ref_bytes:
+        if has_video_media_without_frame:
+            raise HTTPException(400, "Imported video frame extraction requires ffmpeg; add a creative direction prompt or upload an image.")
         raise HTTPException(400, "Add a creative direction or upload a reference image.")
+    if provider.strip().lower() == "openrouter" and mode.strip().title() != "Better":
+        raise HTTPException(400, "OpenRouter runs strictly in AI Mode Better tier and cannot be used in Fast mode.")
 
     cleanup_old_files(DATA, s.auto_delete_hours)
     cleanup_expired_cloud_downloads(s.download_delete_hours)
@@ -442,12 +644,18 @@ async def ai_run(
             quantity=quantity,
             negative_prompt=negative_prompt or None,
             upscale_factor=upscale_factor,
-            aspect_ratio=aspect_ratio,
+            aspect_ratio=effective_aspect_ratio,
             look=look,
         )
     except ProviderUnavailable as e:
         raise HTTPException(503, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, f"AI processing failed unexpectedly: {e}")
 
+    if detected_ref_ratio and detected_ref_ratio != "Original":
+        result.setdefault("detected_aspect_ratio", detected_ref_ratio)
     if not result.get("offline_fallback"):
         record_job("ai_run", mode, result.get("provider", provider), "completed", result.get("meta"))
     return result

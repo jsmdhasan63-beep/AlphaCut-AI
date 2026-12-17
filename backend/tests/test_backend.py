@@ -250,6 +250,7 @@ def test_unified_smart_switcher_fast_groq_and_better_bria(monkeypatch):
     for env in (
         "BRIA_API_KEY",
         "GROQ_API_KEY",
+        "NVIDIA_API_KEY",
         "LEONARDO_API_KEY",
         "OPENAI_API_KEY",
         "GEMINI_API_KEY",
@@ -362,6 +363,7 @@ def test_image_enhancement_includes_bria_and_offline_fallback(monkeypatch):
     for env in (
         "BRIA_API_KEY",
         "GROQ_API_KEY",
+        "NVIDIA_API_KEY",
         "LEONARDO_API_KEY",
         "OPENAI_API_KEY",
         "GEMINI_API_KEY",
@@ -1076,6 +1078,7 @@ def test_dynamic_mode_matrix_defaults_visibility_and_boundary_detection(monkeypa
     from backend.cutout_engine import _analyze_boundary_complexity
     from backend.main import DATA, app
 
+    monkeypatch.setenv("NVIDIA_API_KEY", "")
     monkeypatch.setenv("NVIDIA_ONLINE_MODEL_3", "")
     monkeypatch.setenv("NVIDIA_ONLINE_MODEL_4", "")
     get_settings.cache_clear()
@@ -1246,6 +1249,9 @@ def test_live_available_only_model_sync_and_compact_popover(monkeypatch, tmp_pat
     # Isolate settings & local weight folders so no residual key or weight leaks into this test.
     for key_var in (
         "GROQ_API_KEY",
+        "NVIDIA_API_KEY",
+        "OPENROUTER_API_KEY",
+        "OPENROUTER_BETTER_MODEL",
         "BRIA_API_KEY",
         "OPENAI_API_KEY",
         "GEMINI_API_KEY",
@@ -1253,6 +1259,8 @@ def test_live_available_only_model_sync_and_compact_popover(monkeypatch, tmp_pat
         "LEONARDO_API_KEY",
         "KAGGLE_API_KEY",
         "KAGGLE_INFERENCE_URL",
+        "OPENAI_EXTRA_MODEL",
+        "GEMINI_EXTRA_MODEL",
     ):
         monkeypatch.setenv(key_var, "")
     models_dir = tmp_path / "models"
@@ -1264,24 +1272,44 @@ def test_live_available_only_model_sync_and_compact_popover(monkeypatch, tmp_pat
     get_settings.cache_clear()
     invalidate_model_sync_cache()
 
-    # 1. Zero keys + zero weights -> empty state, never exposing dummy/unconfigured models.
+    # 1. Zero keys + zero weights -> NO cloud/ONNX leakage, AI Mode stays empty,
+    # while both manifest local NVIDIA models remain exposed with "Weights not downloaded" metadata.
     empty_res = sync_available_models(force_live=False, internet_online=True)
-    assert empty_res["empty"] is True
-    assert empty_res["available_count"] == 0
+    assert empty_res["available_providers"] == ["NVIDIA Offline"]
+    assert empty_res["local_weights"]["nvidia_installed_count"] == 0
     assert empty_res["empty_message"] == "Add an API key or install a local model to unlock models"
-    for sec in ("image", "video", "ai"):
+    for sec in ("image", "video"):
         for q, qdata in empty_res["sections"][sec].items():
-            assert qdata["providers"] == []
-            assert qdata["empty"] is True
+            assert [p["id"] for p in qdata["providers"]] == ["NVIDIA Offline"]
+            nv_entry = qdata["providers"][0]
+            assert nv_entry["weights_present"] is False
+            subs_by_id = {m["id"]: m for m in nv_entry["sub_models"]}
+            assert set(subs_by_id.keys()) == {
+                "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1",
+            }
+            assert subs_by_id["nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B"]["weights_present"] is False
+            assert subs_by_id["nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B"]["model_role"] == "Fast"
+            assert subs_by_id["nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B"]["approx_gib"] == 6.71
+            assert subs_by_id["nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B"]["status_badge"] == "Weights not downloaded"
+            assert subs_by_id["nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B"]["download_endpoint"] == "/api/nvidia/download"
+            assert subs_by_id["nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1"]["weights_present"] is False
+            assert subs_by_id["nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1"]["model_role"] == "Better"
+            assert subs_by_id["nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1"]["approx_gib"] == 16.26
+            assert subs_by_id["nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1"]["status_badge"] == "Weights not downloaded"
+    for q, qdata in empty_res["sections"]["ai"].items():
+        assert qdata["providers"] == []
+        assert qdata["empty"] is True
 
-    # 2. Offline with keys configured still hides online-only cloud providers when no local weights exist.
+    # 2. Offline with keys configured still hides online-only cloud providers while keeping local NVIDIA Offline visible.
     monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
     get_settings.cache_clear()
     invalidate_model_sync_cache()
+
     off_res = sync_available_models(force_live=False, internet_online=False)
-    assert off_res["available_count"] == 0
-    assert off_res["empty"] is True
+    assert off_res["available_providers"] == ["NVIDIA Offline"]
+    assert off_res["sections"]["ai"]["Fast"]["empty"] is True
 
     # 3. Online + live provider query discovers configured/live models only (no Bria/Gemini/AIML leakage).
     def live_handler(request: httpx.Request) -> httpx.Response:
@@ -1294,7 +1322,7 @@ def test_live_available_only_model_sync_and_compact_popover(monkeypatch, tmp_pat
 
     mock_http = httpx.Client(transport=httpx.MockTransport(live_handler))
     live_res = sync_available_models(force_live=True, internet_online=True, client=mock_http)
-    assert set(live_res["available_providers"]) == {"Groq", "OpenAI"}
+    assert set(live_res["available_providers"]) == {"Groq", "OpenAI", "NVIDIA Offline"}
     assert live_res["sections"]["image"]["Fast"]["default"] == "Groq"
     ai_fast_provs = [p["id"] for p in live_res["sections"]["ai"]["Fast"]["providers"]]
     assert ai_fast_provs == ["Groq", "OpenAI", "Auto"]
@@ -1325,16 +1353,27 @@ def test_live_available_only_model_sync_and_compact_popover(monkeypatch, tmp_pat
     assert synced["sections"]["ai"]["Better"]["default"] == "Bria"
     assert "Local ONNX" not in ai_better_ids and "NVIDIA Offline" not in ai_better_ids
 
-    # Local ONNX exposes ONLY installed .onnx weights, never missing birefnet-general.
+    # Local ONNX exposes ONLY installed .onnx weights, while NVIDIA Offline always lists both manifest models with accurate statuses.
     onnx_subs = [m["id"] for m in next(p for p in synced["sections"]["image"]["Fast"]["providers"] if p["id"] == "Local ONNX")["sub_models"]]
     assert onnx_subs == ["isnet-general-use"]
-    nv_subs = [m["id"] for m in next(p for p in synced["sections"]["image"]["Fast"]["providers"] if p["id"] == "NVIDIA Offline")["sub_models"]]
-    assert nv_subs == ["nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B"]
+    nv_subs_map = {
+        m["id"]: m
+        for m in next(p for p in synced["sections"]["image"]["Fast"]["providers"] if p["id"] == "NVIDIA Offline")["sub_models"]
+    }
+    assert set(nv_subs_map.keys()) == {
+        "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B",
+        "nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1",
+    }
+    assert nv_subs_map["nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B"]["weights_present"] is True
+    assert nv_subs_map["nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B"]["status_badge"] == "Installed locally"
+    assert nv_subs_map["nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1"]["weights_present"] is False
+    assert nv_subs_map["nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1"]["status_badge"] == "Weights not downloaded"
 
     # 5. Live HTTP routes (/api/models/available & /api/models/sync) + Single-button popover UI contract.
     client = TestClient(app)
     r_avail = client.get("/api/models/available")
     assert r_avail.status_code == 200 and r_avail.json()["ok"] is True
+    assert len(r_avail.json()["nvidia_offline"]["sub_models"]) == 2
     r_sync = client.post("/api/models/sync")
     assert r_sync.status_code == 200 and r_sync.json()["live_queried"] is True
 
@@ -1349,11 +1388,12 @@ def test_live_available_only_model_sync_and_compact_popover(monkeypatch, tmp_pat
     for doc in (js, dart):
         assert "Sync Models" in doc
         assert "Add an API key or install a local model to unlock models" in doc
-    assert ".model-trigger-btn" in css and ".model-popover" in css
+        assert "Weights not downloaded" in doc
+        assert "/api/nvidia/download" in doc
+    assert ".model-trigger-btn" in css and ".model-popover" in css and ".model-sub-dl-btn" in css
 
     get_settings.cache_clear()
     invalidate_model_sync_cache()
-
 
 def test_packaging_hygiene_appdata_env_and_github_auto_updater(monkeypatch, tmp_path):
     import asyncio
@@ -1474,3 +1514,851 @@ def test_packaging_hygiene_appdata_env_and_github_auto_updater(monkeypatch, tmp_
     assert "_updateAvailableBanner" in dart_main and "ensureEmbeddedBackendRunning" in dart_main
 
     get_settings.cache_clear()
+
+
+def test_nvidia_nim_registration_catalog_sync_and_secret_slot_guard(monkeypatch):
+    import base64
+    import httpx
+    from fastapi.testclient import TestClient
+    from backend.ai_providers import get_mode_model_matrix, route_ai, sync_available_models
+    from backend.config import get_settings
+    from backend.main import DATA, app
+    from backend.providers_client import invalidate_model_sync_cache
+
+    for key_var in (
+        "GROQ_API_KEY",
+        "OPENROUTER_API_KEY",
+        "BRIA_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "AIML_API_KEY",
+        "LEONARDO_API_KEY",
+        "KAGGLE_API_KEY",
+        "KAGGLE_INFERENCE_URL",
+        "SUPABASE_URL",
+        "SUPABASE_ANON_KEY",
+        "SUPABASE_SERVICE_ROLE_KEY",
+    ):
+        monkeypatch.setenv(key_var, "")
+
+    # 1. Misconfigured secret-shaped strings in *_EXTRA_MODEL slots must never appear in catalogs.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-openai-secret")
+    monkeypatch.setenv("OPENAI_EXTRA_MODEL", "sk-proj-secret-value-must-never-leak-into-ui")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test-gemini")
+    monkeypatch.setenv("GEMINI_EXTRA_MODEL", "AIza-secret-value-must-never-leak")
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test-nim-secret")
+    monkeypatch.setenv("NVIDIA_NIM_BASE_URL", "https://integrate.api.nvidia.com/v1")
+    monkeypatch.setenv("NVIDIA_NIM_FAST_MODEL", "nvidia/nemotron-nano-12b-v2-vl")
+    get_settings.cache_clear()
+    invalidate_model_sync_cache()
+
+    def nim_live_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "integrate.api.nvidia.com/v1/models" in url:
+            assert request.headers.get("authorization") == "Bearer nvapi-test-nim-secret"
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "nvidia/nemotron-nano-12b-v2-vl"},
+                        {"id": "nvidia/llama-3.1-nemotron-nano-vl-8b-v1"},
+                        {"id": "black-forest-labs/flux.1-dev"},
+                    ]
+                },
+            )
+        if "api.openai.com/v1/models" in url:
+            return httpx.Response(200, json={"data": [{"id": "gpt-image-1-mini"}]})
+        if "generativelanguage.googleapis.com" in url:
+            return httpx.Response(200, json={"models": [{"name": "models/gemini-2.5-flash-image"}]})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(nim_live_handler)) as mock_http:
+        catalog = sync_available_models(force_live=True, internet_online=True, client=mock_http)
+
+    assert "NVIDIA NIM" in catalog["available_providers"]
+    for sec in ("image", "video"):
+        for q in ("Fast", "Better", "Upscale / Clean"):
+            prov_ids = [p["id"] for p in catalog["sections"][sec][q]["providers"]]
+            assert "NVIDIA NIM" in prov_ids
+    for q in ("Fast", "Better"):
+        ai_ids = [p["id"] for p in catalog["sections"]["ai"][q]["providers"]]
+        assert "NVIDIA NIM" in ai_ids
+
+    nim_entry = next(p for p in catalog["sections"]["image"]["Fast"]["providers"] if p["id"] == "NVIDIA NIM")
+    nim_sub_ids = [m["id"] for m in nim_entry["sub_models"]]
+    assert "nvidia/nemotron-nano-12b-v2-vl" in nim_sub_ids
+    assert "black-forest-labs/flux.1-dev" in nim_sub_ids
+
+    openai_subs = [m["id"] for m in next(p for p in catalog["sections"]["ai"]["Fast"]["providers"] if p["id"] == "OpenAI")["sub_models"]]
+    gemini_subs = [m["id"] for m in next(p for p in catalog["sections"]["ai"]["Fast"]["providers"] if p["id"] == "Gemini")["sub_models"]]
+    assert not any("secret-value-must-never-leak" in mid for mid in openai_subs + gemini_subs)
+
+    matrix = get_mode_model_matrix(internet_online=True)
+    assert any(m["id"] == "NVIDIA NIM" for m in matrix["sections"]["image"]["Fast"]["visible_models"])
+    assert any(m["id"] == "NVIDIA NIM" for m in matrix["sections"]["ai"]["Better"]["visible_models"])
+
+    # 2. Executing NVIDIA NIM in route_ai works cleanly with image artifact or directive->OpenAI chain.
+    sample = _sample_rgba_png((32, 32))
+    sample_b64 = base64.b64encode(sample).decode("ascii")
+    calls = []
+
+    def nim_exec_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        calls.append(url)
+        if "integrate.api.nvidia.com/v1/chat/completions" in url:
+            return httpx.Response(200, json={"choices": [{"message": {"content": "Crisp subject contour directive"}}]})
+        if "api.openai.com/v1/images/generations" in url:
+            return httpx.Response(200, json={"data": [{"b64_json": sample_b64}]})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(nim_exec_handler)) as mock_exec:
+        res = route_ai(
+            "NVIDIA NIM",
+            "Fast",
+            "studio sneaker",
+            workflow="Generate & Motion",
+            sub_model="nvidia/nemotron-nano-12b-v2-vl",
+            client=mock_exec,
+        )
+    assert res["ok"] is True
+    assert res["provider"] == "NVIDIA NIM + OpenAI"
+    assert res["nvidia_nim_model"] == "nvidia/nemotron-nano-12b-v2-vl"
+    assert any("integrate.api.nvidia.com/v1/chat/completions" in u for u in calls)
+    (DATA / res["filename"]).unlink(missing_ok=True)
+
+    # 3. Direct NIM model selection via /api/cutout & /api/video/validate safely falls back to Local ONNX when offline.
+    client = TestClient(app)
+    cut_resp = client.post(
+        "/api/cutout",
+        data={"quality": "Upscale / Clean", "backdrop": "Alpha", "engine": "NVIDIA NIM", "sub_model": "nvidia/nemotron-nano-12b-v2-vl"},
+        files={"file": ("sub.png", sample, "image/png")},
+    )
+    assert cut_resp.status_code == 200
+    assert cut_resp.json()["meta"]["selected_engine"] == "NVIDIA NIM"
+    assert cut_resp.json()["meta"]["selected_sub_model"] == "nvidia/nemotron-nano-12b-v2-vl"
+    (DATA / cut_resp.json()["filename"]).unlink(missing_ok=True)
+
+    vid_resp = client.post(
+        "/api/video/validate",
+        data={"quality": "Fast", "engine": "NVIDIA NIM", "sub_model": "nvidia/nemotron-nano-12b-v2-vl"},
+        files={"file": ("clip.mp4", b"0" * 64, "video/mp4")},
+    )
+    assert vid_resp.status_code == 200
+    assert vid_resp.json()["selected_engine"] == "NVIDIA NIM"
+    assert vid_resp.json()["selected_sub_model"] == "nvidia/nemotron-nano-12b-v2-vl"
+    for path in DATA.glob("*_clip.mp4"):
+        path.unlink(missing_ok=True)
+
+    get_settings.cache_clear()
+    invalidate_model_sync_cache()
+
+def test_image_upload_modes_exif_aspect_detection_and_ratio_framing(monkeypatch):
+    from pathlib import Path
+    import numpy as np
+    from PIL import Image
+    from fastapi.testclient import TestClient
+
+    from backend.cutout_engine import decode_image_rgba, detect_aspect_ratio_label
+    from backend.main import DATA, app
+
+    assert detect_aspect_ratio_label(1080, 1920) == "9:16"
+    assert detect_aspect_ratio_label(1920, 1080) == "16:9"
+    assert detect_aspect_ratio_label(1000, 1000) == "1:1"
+    assert detect_aspect_ratio_label(1200, 900) == "4:3"
+    assert detect_aspect_ratio_label(2100, 900) == "Original"
+
+    def _to_bytes(im: Image.Image, fmt: str, **kwargs) -> bytes:
+        buf = BytesIO()
+        im.save(buf, format=fmt, **kwargs)
+        return buf.getvalue()
+
+    # 1. Decode coverage: PNG (RGBA, LA, P, I;16), JPG/JPEG (RGB, CMYK, EXIF Orientation=6 -> 9:16), WEBP (RGB, RGBA)
+    la_img = Image.new("LA", (36, 64), (180, 128))
+    p_img = Image.new("RGB", (64, 36), (30, 140, 220)).convert("P")
+    i16_arr = (np.arange(36 * 64, dtype=np.uint16).reshape(36, 64)) * 10
+    i16_img = Image.frombytes("I;16", (64, 36), i16_arr.tobytes())
+    cmyk_img = Image.new("CMYK", (40, 50), (10, 40, 90, 5))
+    webp_rgba = Image.new("RGBA", (64, 36), (12, 240, 168, 200))
+    webp_rgb = Image.new("RGB", (50, 40), (240, 80, 40))
+
+    exif = Image.Exif()
+    exif[274] = 6  # Rotate 90 CW -> 64x36 raw becomes 36x64 portrait (9:16)
+    exif_jpg_bytes = _to_bytes(Image.new("RGB", (64, 36), (25, 190, 140)), "JPEG", exif=exif.tobytes())
+
+    for payload, expected_fmt, expected_size in [
+        (_to_bytes(la_img, "PNG"), "PNG", (36, 64)),
+        (_to_bytes(p_img, "PNG"), "PNG", (64, 36)),
+        (_to_bytes(i16_img, "PNG"), "PNG", (64, 36)),
+        (_to_bytes(cmyk_img, "JPEG"), "JPEG", (40, 50)),
+        (exif_jpg_bytes, "JPEG", (36, 64)),
+        (_to_bytes(webp_rgba, "WEBP"), "WEBP", (64, 36)),
+        (_to_bytes(webp_rgb, "WEBP"), "WEBP", (50, 40)),
+    ]:
+        decoded, fmt = decode_image_rgba(payload)
+        assert decoded.mode == "RGBA"
+        assert decoded.size == expected_size
+        assert fmt == expected_fmt
+
+    client = TestClient(app)
+
+    # 2. Flutter octet-stream / alias MIME uploads with EXIF 9:16 JPEG + WEBP + transparent LA PNG
+    monkeypatch.setattr(
+        "backend.cutout_engine._run_onnx_cutout",
+        lambda src, quality, profile: (src.convert("RGBA"), ["CPUExecutionProvider"], "isnet-general-use"),
+    )
+
+    upload_cases = [
+        ("portrait.jpg", exif_jpg_bytes, "application/octet-stream", "Original", "9:16", (36, 64)),
+        ("portrait_square.jpeg", exif_jpg_bytes, "image/pjpeg", "1:1", "9:16", (36, 36)),
+        ("scene.webp", _to_bytes(webp_rgba, "WEBP"), "application/octet-stream", "Original", "16:9", (64, 36)),
+        ("badge.png", _to_bytes(la_img, "PNG"), "", "4:5", "9:16", (36, 45)),
+        ("legacy_p.png", _to_bytes(p_img, "PNG"), "image/x-png", "16:9", "16:9", (64, 36)),
+    ]
+
+    for fname, raw_bytes, mime, req_aspect, expected_detected, expected_out_size in upload_cases:
+        resp = client.post(
+            "/api/cutout",
+            data={"quality": "Fast", "backdrop": "Alpha", "aspect_ratio": req_aspect},
+            files={"file": (fname, raw_bytes, mime)},
+        )
+        assert resp.status_code == 200, f"{fname} ({mime}) failed: {resp.text}"
+        body = resp.json()
+        meta = body["meta"]
+        assert meta["detected_aspect_ratio"] == expected_detected
+        assert (meta["width"], meta["height"]) == expected_out_size
+        out_path = DATA / body["filename"]
+        out_img = Image.open(out_path)
+        assert out_img.size == expected_out_size
+        out_img.close()
+        out_path.unlink(missing_ok=True)
+
+    # 3. Corrupted or non-image payloads return clear 415 diagnostic errors instead of opaque 500s
+    bad_mime = client.post(
+        "/api/cutout",
+        data={"quality": "Fast", "backdrop": "Alpha"},
+        files={"file": ("notes.txt", b"hello world", "text/plain")},
+    )
+    assert bad_mime.status_code == 415
+    assert "Upload PNG, JPG/JPEG, or WEBP" in bad_mime.json()["detail"]
+
+    bad_payload = client.post(
+        "/api/cutout",
+        data={"quality": "Fast", "backdrop": "Alpha"},
+        files={"file": ("broken.png", b"not-a-valid-png-stream", "application/octet-stream")},
+    )
+    assert bad_payload.status_code == 415
+    assert "Corrupted or unsupported image payload" in bad_payload.json()["detail"]
+
+    # 4. /api/video/validate echoes aspect_ratio cleanly
+    vresp = client.post(
+        "/api/video/validate",
+        data={"quality": "Fast", "aspect_ratio": "9:16"},
+        files={"file": ("vertical.mp4", b"0" * 64, "application/octet-stream")},
+    )
+    assert vresp.status_code == 200
+    assert vresp.json()["aspect_ratio"] == "9:16"
+    for path in DATA.glob("*_vertical.mp4"):
+        path.unlink(missing_ok=True)
+
+    # 5. Frontend & Flutter contain auto-detect aspect sync + fit-to-fill framing + aspect_ratio payload wiring
+    root = Path(__file__).resolve().parents[2]
+    app_js = (root / "frontend" / "app.js").read_text(encoding="utf-8")
+    styles_css = (root / "frontend" / "styles.css").read_text(encoding="utf-8")
+    main_dart = (root / "flutter_app" / "lib" / "main.dart").read_text(encoding="utf-8")
+    assert "detectNearestRatioLabel" in app_js
+    assert "body.append('aspect_ratio'" in app_js
+    assert "has-media" in styles_css and "object-fit: cover" in styles_css
+    assert "_detectNearestRatioLabel" in main_dart
+    assert "request.fields['aspect_ratio']" in main_dart
+    assert "_extractErrorMessage" in main_dart
+    assert "BoxFit.cover" in main_dart
+
+
+def test_gpu_vram_oom_fallback_media_mime_and_ai_mode_reliability(monkeypatch):
+    import base64
+    from pathlib import Path
+    import httpx
+    import rembg
+    from fastapi.testclient import TestClient
+
+    from backend.config import get_settings
+    from backend.cutout_engine import (
+        _SESSIONS,
+        detect_hardware_profile,
+        process_image_local,
+    )
+    from backend.main import DATA, app
+    from backend.providers_client import ProviderUnavailable, invalidate_model_sync_cache, route_ai
+
+    # 1. GPU/VRAM-first profile prioritization + live free VRAM bounding
+    monkeypatch.setattr("backend.cutout_engine._probe_nvidia_smi", lambda: ("NVIDIA GeForce RTX 4070", 12.0, 1.4))
+    monkeypatch.setattr("onnxruntime.get_available_providers", lambda: ["CPUExecutionProvider", "DmlExecutionProvider", "CUDAExecutionProvider"])
+    monkeypatch.delenv("ALPHACUT_DEVICE", raising=False)
+    monkeypatch.delenv("ALPHACUT_VRAM_GB", raising=False)
+    get_settings.cache_clear()
+
+    hw = detect_hardware_profile()
+    assert hw["active_provider"] == "CUDAExecutionProvider"
+    assert hw["execution_mode"] == "gpu-cuda"
+    assert hw["gpu_accelerated"] is True
+    assert hw["vram_free_gb"] == 1.4
+    assert hw["max_dimension"] <= 1280  # Tight free VRAM automatically scales working buffer safely
+
+    # 2. GPU runtime OOM recovers cleanly via session eviction -> CPU fallback without silent failure
+    _SESSIONS.clear()
+    sample_out = _sample_rgba_png((16, 16))
+    attempts: list[list[str]] = []
+
+    def fake_new_session(model_name, **kwargs):
+        return {"model": model_name, "providers": kwargs.get("providers")}
+
+    def fake_remove(raw_bytes, **kwargs):
+        prov = kwargs["session"]["providers"]
+        attempts.append(prov)
+        if prov != ["CPUExecutionProvider"]:
+            raise RuntimeError("CUDA out of memory")
+        return sample_out
+
+    monkeypatch.setattr(rembg, "new_session", fake_new_session)
+    monkeypatch.setattr(rembg, "remove", fake_remove)
+    png_out, meta = process_image_local(_sample_rgba_png((100, 100)), quality="Fast", backdrop="Alpha")
+    assert len(png_out) > 0
+    assert attempts[-1] == ["CPUExecutionProvider"]
+    assert meta["gpu_fallback_used"] is True
+    assert meta["active_provider"] == "CPUExecutionProvider"
+    _SESSIONS.clear()
+
+    # 3. /api/download/{name} serves accurate MIME headers for video & image formats
+    client = TestClient(app)
+    for ext, expected_mime in [(".mp4", "video/mp4"), (".webm", "video/webm"), (".webp", "image/webp"), (".jpg", "image/jpeg")]:
+        fname = f"mime_probe{ext}"
+        p = DATA / fname
+        p.write_bytes(b"\x00\x01\x02\x03")
+        try:
+            r = client.get(f"/api/download/{fname}?preview=1")
+            assert r.status_code == 200
+            assert r.headers["content-type"].startswith(expected_mime)
+        finally:
+            p.unlink(missing_ok=True)
+
+    # 4. AI Mode: Smart Route provider alias does NOT leak as Gemini model name + transient 429 retries cleanly
+    for env_key in ("GROQ_API_KEY", "OPENROUTER_API_KEY", "BRIA_API_KEY", "OPENAI_API_KEY", "AIML_API_KEY", "LEONARDO_API_KEY", "NVIDIA_API_KEY", "SUPABASE_URL", "SUPABASE_ANON_KEY"):
+        monkeypatch.setenv(env_key, "")
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-secret-key")
+    monkeypatch.setenv("GEMINI_FAST_MODEL", "gemini-2.5-flash-image")
+    get_settings.cache_clear()
+    invalidate_model_sync_cache()
+
+    gem_calls = []
+    valid_png_b64 = base64.b64encode(_sample_rgba_png((12, 12))).decode("ascii")
+
+    def gemini_retry_handler(request: httpx.Request) -> httpx.Response:
+        url_str = str(request.url)
+        if "generativelanguage" in url_str:
+            gem_calls.append(url_str)
+            if len(gem_calls) == 1:
+                return httpx.Response(429, json={"error": {"message": "Rate limit hit temporarily"}})
+            return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "image/png", "data": valid_png_b64}}]}}]})
+        return httpx.Response(200, json={})
+
+    res = route_ai(
+        "Auto",
+        "Fast",
+        "cinematic product frame",
+        sub_model="Gemini",
+        client=httpx.Client(transport=httpx.MockTransport(gemini_retry_handler)),
+    )
+    assert res["ok"] is True
+    assert len(gem_calls) == 2
+    assert "/models/gemini-2.5-flash-image:generateContent" in gem_calls[0]
+    assert "/models/Gemini:" not in gem_calls[0]
+    (DATA / res["filename"]).unlink(missing_ok=True)
+
+    # 5. HTML / JSON error payload from remote provider surfaces actionable error (secret redacted)
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-secret-openai-999")
+    get_settings.cache_clear()
+
+    def openai_err_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "Prompt rejected by safety policy for sk-test-secret-openai-999"}})
+
+    with pytest.raises(ProviderUnavailable) as exc_info:
+        route_ai(
+            "OpenAI",
+            "Fast",
+            "bad prompt",
+            smart_switch=False,
+            client=httpx.Client(transport=httpx.MockTransport(openai_err_handler)),
+        )
+    msg = str(exc_info.value)
+    assert "Prompt rejected by safety policy" in msg
+    assert "sk-test-secret-openai-999" not in msg
+
+    # 6. Frontend & Flutter timeout + broken media guards are present
+    root = Path(__file__).resolve().parents[2]
+    app_js = (root / "frontend" / "app.js").read_text(encoding="utf-8")
+    main_dart = (root / "flutter_app" / "lib" / "main.dart").read_text(encoding="utf-8")
+    assert "fetchWithTimeout" in app_js and "beforeIsImage" in app_js
+    assert "_buildMemoryImage" in main_dart and "_formatRequestError" in main_dart
+
+    get_settings.cache_clear()
+    invalidate_model_sync_cache()
+
+
+
+def test_openrouter_exclusive_better_ai_mode_exposure_and_routing(monkeypatch):
+    import base64
+    from pathlib import Path
+    import httpx
+    from fastapi.testclient import TestClient
+
+    from backend.ai_providers import (
+        BETTER_MODE_PROVIDERS,
+        FAST_MODE_PROVIDERS,
+        get_mode_model_matrix,
+        route_ai,
+        sync_available_models,
+    )
+    from backend.config import get_settings
+    from backend.main import DATA, app
+    from backend.providers_client import (
+        OPENROUTER_BETTER_ONLY_ERROR,
+        ProviderUnavailable,
+        invalidate_model_sync_cache,
+    )
+
+    assert "openrouter" not in FAST_MODE_PROVIDERS
+    assert "openrouter" in BETTER_MODE_PROVIDERS
+
+    for key_var in (
+        "GROQ_API_KEY",
+        "BRIA_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "AIML_API_KEY",
+        "LEONARDO_API_KEY",
+        "NVIDIA_API_KEY",
+        "KAGGLE_API_KEY",
+        "KAGGLE_INFERENCE_URL",
+        "SUPABASE_URL",
+        "SUPABASE_ANON_KEY",
+        "SUPABASE_SERVICE_ROLE_KEY",
+    ):
+        monkeypatch.setenv(key_var, "")
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-test-openrouter-secret")
+    monkeypatch.setenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("OPENROUTER_BETTER_MODEL", "google/gemini-2.5-flash-image-preview")
+    get_settings.cache_clear()
+    invalidate_model_sync_cache()
+
+
+    sample = _sample_rgba_png((16, 16))
+    sample_b64 = base64.b64encode(sample).decode("ascii")
+    calls: list[tuple[str, str]] = []
+
+    def openrouter_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        calls.append((request.method, url))
+        if request.method == "GET" and url.endswith("openrouter.ai/api/v1/models"):
+            assert request.headers.get("authorization") == "Bearer sk-or-v1-test-openrouter-secret"
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "google/gemini-2.5-flash-image-preview",
+                            "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text", "image"]},
+                        },
+                        {
+                            "id": "black-forest-labs/flux.2-pro",
+                            "architecture": {"input_modalities": ["text"], "output_modalities": ["image"]},
+                        },
+                    ]
+                },
+            )
+        if request.method == "POST" and url.endswith("openrouter.ai/api/v1/chat/completions"):
+            assert request.headers.get("authorization") == "Bearer sk-or-v1-test-openrouter-secret"
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "Rendered in studio lighting.",
+                                "images": [{"type": "image_url", "image_url": {"url": f"data:image/png;base64,{sample_b64}"}}],
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(openrouter_handler)) as mock_http:
+        # 1. /api/models/available fetches & exposes OpenRouter ONLY in AI Mode Better tier.
+        avail = sync_available_models(force_live=False, internet_online=True, client=mock_http)
+        assert "OpenRouter" in avail["available_providers"]
+        assert avail["openrouter"]["enabled"] is True
+        assert avail["openrouter"]["mode_tier"] == "Better"
+        assert avail["openrouter"]["ai_mode_only"] is True
+        or_models = avail["openrouter"]["models"]
+        assert any(m["id"] == "black-forest-labs/flux.2-pro" for m in or_models)
+        assert all(m.get("mode_tier") == "Better" and m.get("ai_mode_only") is True for m in or_models)
+
+        ai_better_provs = [p["id"] for p in avail["sections"]["ai"]["Better"]["providers"]]
+        ai_fast_provs = [p["id"] for p in avail["sections"]["ai"]["Fast"]["providers"]]
+        assert "OpenRouter" in ai_better_provs
+        assert "OpenRouter" not in ai_fast_provs
+        for sec in ("image", "video"):
+            for q, qdata in avail["sections"][sec].items():
+                assert "OpenRouter" not in [p["id"] for p in qdata["providers"]], f"OpenRouter leaked into {sec}/{q}"
+
+        # Mode matrix reflects OpenRouter exclusively in AI Mode Better tier.
+        matrix = get_mode_model_matrix(internet_online=True, client=mock_http)
+        assert "OpenRouter" in [m["id"] for m in matrix["sections"]["ai"]["Better"]["visible_models"]]
+        assert "OpenRouter" not in [m["id"] for m in matrix["sections"]["ai"]["Fast"]["visible_models"]]
+        assert "OpenRouter" in matrix["sections"]["ai"]["Fast"]["hidden_models"]
+
+        # 2. Fast Mode MUST reject OpenRouter and Auto(Fast) must never hit OpenRouter.
+        before_fast_calls = len(calls)
+        with pytest.raises(ProviderUnavailable) as exc_fast:
+            route_ai("OpenRouter", "Fast", "sunset portrait", client=mock_http)
+        assert OPENROUTER_BETTER_ONLY_ERROR in str(exc_fast.value)
+        with pytest.raises(ProviderUnavailable):
+            route_ai("Auto", "Fast", "sunset portrait", client=mock_http)
+        assert not any(
+            "openrouter" in url.lower() and url.endswith("/chat/completions") for _, url in calls[before_fast_calls:]
+        ), f"Unexpected OpenRouter calls in Fast mode: {calls[before_fast_calls:]}"
+
+        # 3. AI Mode Better routes cleanly to OpenRouter and decodes message.images data URI output.
+        better_res = route_ai(
+            "OpenRouter",
+            "Better",
+            "editorial studio portrait",
+            workflow="Generate & Motion",
+            sub_model="black-forest-labs/flux.2-pro",
+            client=mock_http,
+        )
+        assert better_res["ok"] is True
+        assert better_res["provider"] == "OpenRouter"
+        assert better_res["model"] == "black-forest-labs/flux.2-pro"
+        assert better_res["mode"] == "Better"
+        (DATA / better_res["filename"]).unlink(missing_ok=True)
+
+    # 4. HTTP endpoint guards reject OpenRouter in Fast Mode / cutout / video validation.
+    client = TestClient(app)
+    r_ai_fast = client.post("/api/ai/run", data={"provider": "OpenRouter", "mode": "Fast", "prompt": "demo"})
+    assert r_ai_fast.status_code == 400
+    r_cut = client.post(
+        "/api/cutout",
+        data={"quality": "Fast", "backdrop": "Alpha", "engine": "OpenRouter"},
+        files={"file": ("sub.png", sample, "image/png")},
+    )
+    assert r_cut.status_code == 400
+    r_vid = client.post(
+        "/api/video/validate",
+        data={"quality": "Better", "engine": "OpenRouter"},
+        files={"file": ("clip.mp4", b"0" * 64, "video/mp4")},
+    )
+    assert r_vid.status_code == 400
+
+    # 5. Web & Flutter UI dropdown guards hide OpenRouter outside AI Mode Better.
+    root = Path(__file__).resolve().parents[2]
+    app_js = (root / "frontend" / "app.js").read_text(encoding="utf-8")
+    main_dart = (root / "flutter_app" / "lib" / "main.dart").read_text(encoding="utf-8")
+    assert "p.id !== 'OpenRouter'" in app_js and "mode_tier !== 'Better'" in app_js
+    assert "p['id'] != 'OpenRouter'" in main_dart and "p['mode_tier'] != 'Better'" in main_dart
+
+    get_settings.cache_clear()
+    invalidate_model_sync_cache()
+
+
+
+def test_ai_mode_aspect_ratio_sync_and_fit_to_fill_framing(monkeypatch):
+    import base64
+    from io import BytesIO
+    from pathlib import Path
+    import httpx
+    from PIL import Image
+    from fastapi.testclient import TestClient
+    from backend.config import get_settings
+    from backend.main import DATA, app
+    from backend.providers_client import invalidate_model_sync_cache, route_ai
+
+    for env in ("BRIA_API_KEY", "GROQ_API_KEY", "LEONARDO_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "AIML_API_KEY", "NVIDIA_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(env, raising=False)
+    get_settings.cache_clear()
+    invalidate_model_sync_cache()
+
+
+    portrait_ref = _sample_rgba_png((90, 160))
+    square_out = _sample_rgba_png((64, 64))
+    square_b64 = base64.b64encode(square_out).decode("ascii")
+
+    monkeypatch.setattr(
+        "backend.providers_client.process_image_local",
+        lambda data, quality="Fast", backdrop="Alpha": (data, {"tier": "local-onnx", "active_provider": "CPUExecutionProvider"}),
+    )
+
+    # 1. Uploaded 9:16 reference + Local ONNX fallback detects 9:16 and outputs 9:16 portrait PNG.
+    client = TestClient(app)
+    r_portrait = client.post(
+        "/api/ai/run",
+        data={"provider": "Local ONNX", "mode": "Fast", "workflow": "Generate & Motion", "aspect_ratio": "Original", "prompt": ""},
+        files={"references": ("portrait.png", portrait_ref, "image/png")},
+    )
+    assert r_portrait.status_code == 200
+    body_p = r_portrait.json()
+    assert body_p["aspect_ratio"] == "9:16"
+    assert body_p["detected_aspect_ratio"] == "9:16"
+    assert body_p["height"] > body_p["width"]
+    out_p = DATA / body_p["filename"]
+    with Image.open(out_p) as im_p:
+        assert abs((im_p.width / im_p.height) - (9 / 16)) < 0.04
+    out_p.unlink(missing_ok=True)
+
+    # 2. Explicit 16:9 target aspect ratio overrides a square cloud output edge-to-edge cleanly.
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-test-ratio")
+    get_settings.cache_clear()
+    captured_payloads = []
+
+    def or_ratio_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if request.method == "POST" and "openrouter" in url:
+            captured_payloads.append(request.read())
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"role": "assistant", "images": [{"type": "image_url", "image_url": {"url": f"data:image/png;base64,{square_b64}"}}]}}]},
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(or_ratio_handler)) as mock_http:
+        res_16_9 = route_ai(
+            "OpenRouter",
+            "Better",
+            "cinematic skyline",
+            aspect_ratio="16:9",
+            sub_model="black-forest-labs/flux.2-pro",
+            client=mock_http,
+        )
+    assert len(captured_payloads) == 1
+    assert res_16_9["aspect_ratio"] == "16:9"
+    assert res_16_9["requested_aspect_ratio"] == "16:9"
+    out_w_file = DATA / res_16_9["filename"]
+    with Image.open(out_w_file) as im_w:
+        assert im_w.width > im_w.height
+        assert abs((im_w.width / im_w.height) - (16 / 9)) < 0.05
+    out_w_file.unlink(missing_ok=True)
+
+    # 3. Verify web CSS, web JS, and Flutter implement AI Mode ratio sync + cover fit-to-fill.
+    root = Path(__file__).resolve().parents[2]
+    styles_css = (root / "frontend" / "styles.css").read_text(encoding="utf-8")
+    app_js = (root / "frontend" / "app.js").read_text(encoding="utf-8")
+    main_dart = (root / "flutter_app" / "lib" / "main.dart").read_text(encoding="utf-8")
+
+    assert ".ai-canvas.has-media" in styles_css
+    assert ".ai-canvas.has-media img" in styles_css
+    assert "object-fit: cover;" in styles_css
+    assert "resolveAiTargetFraming" in app_js
+    assert "syncAiReferencePreview" in app_js
+    assert "body.append('aspect_ratio', aiTarget.aspectRatio)" in app_js
+    assert "setRatio($('#aiPreview'), state.aiRatio, state.aiNaturalSize)" in app_js
+    assert "String aiAspect = 'Original'" in main_dart
+    assert "double? aiNaturalRatio" in main_dart
+    assert "_aiTargetDimensions" in main_dart
+    assert "BoxFit.cover" in main_dart
+
+    get_settings.cache_clear()
+    invalidate_model_sync_cache()
+
+
+def test_upscale_clean_action_video_ratio_probe_and_ai_media_import(monkeypatch):
+    from pathlib import Path
+    import struct
+    from PIL import Image
+    from fastapi.testclient import TestClient
+    from backend.config import get_settings
+    from backend.cutout_engine import probe_video_dimensions
+    from backend.main import DATA, app
+    from backend.providers_client import invalidate_model_sync_cache
+
+    for env in ("BRIA_API_KEY", "GROQ_API_KEY", "LEONARDO_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "AIML_API_KEY", "NVIDIA_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(env, raising=False)
+    get_settings.cache_clear()
+    invalidate_model_sync_cache()
+
+    # 1. Pure-Python MP4 (tkhd) and WEBM (EBML PixelWidth/Height) ratio detection.
+    mp4_portrait = b"ftypisom" + b"tkhd" + bytes([0, 0, 0, 1]) + (b"\x00" * 72) + struct.pack(">II", 1080 << 16, 1920 << 16)
+    webm_wide = b"\x1a\x45\xdf\xa3" + b"\xb0\x82" + struct.pack(">H", 1920) + b"\xba\x82" + struct.pack(">H", 1080)
+    assert probe_video_dimensions(mp4_portrait, "reel.mp4") == (1080, 1920)
+    assert probe_video_dimensions(webm_wide, "wide.webm") == (1920, 1080)
+
+    client = TestClient(app)
+    r_vid = client.post(
+        "/api/video/validate",
+        data={"quality": "Fast", "aspect_ratio": "Original"},
+        files={"file": ("reel.mp4", mp4_portrait, "video/mp4")},
+    )
+    assert r_vid.status_code == 200
+    v_body = r_vid.json()
+    assert v_body["width"] == 1080 and v_body["height"] == 1920
+    assert v_body["detected_aspect_ratio"] == "9:16"
+    assert v_body["aspect_ratio"] == "9:16"
+    for p in DATA.glob("*_reel.mp4"):
+        p.unlink(missing_ok=True)
+
+    # 2. /api/enhance supports Upscale / Clean with aspect_ratio + backdrop cleanly.
+    src_img = _sample_rgba_png((40, 40))
+    r_enh = client.post(
+        "/api/enhance",
+        data={"provider": "Auto", "mode": "Fast", "aspect_ratio": "16:9", "backdrop": "Black", "upscale_factor": "2.0"},
+        files={"file": ("subject.png", src_img, "image/png")},
+    )
+    assert r_enh.status_code == 200
+    e_body = r_enh.json()
+    assert e_body["aspect_ratio"] == "16:9"
+    out_enh = DATA / e_body["filename"]
+    with Image.open(out_enh) as im_e:
+        assert im_e.width > im_e.height
+        assert abs((im_e.width / im_e.height) - (16 / 9)) < 0.05
+    out_enh.unlink(missing_ok=True)
+
+    # 3. AI Mode "Import Image or Video" endpoint accepts imported image/video media and rejects >= 50 MB video.
+    monkeypatch.setattr(
+        "backend.providers_client.process_image_local",
+        lambda data, quality="Fast", backdrop="Alpha": (data, {"tier": "local-onnx", "active_provider": "CPUExecutionProvider"}),
+    )
+    r_ai_img = client.post(
+        "/api/ai/run",
+        data={"provider": "Local ONNX", "mode": "Fast", "workflow": "Generate & Motion", "aspect_ratio": "Original", "prompt": ""},
+        files={"media": ("hero_wide.png", _sample_rgba_png((160, 90)), "image/png")},
+    )
+    assert r_ai_img.status_code == 200
+    ai_img_body = r_ai_img.json()
+    assert ai_img_body["aspect_ratio"] == "16:9"
+    (DATA / ai_img_body["filename"]).unlink(missing_ok=True)
+
+    r_ai_big_vid = client.post(
+        "/api/ai/run",
+        data={"provider": "Local ONNX", "mode": "Fast", "workflow": "Generate & Motion", "prompt": "keep ratio"},
+        files={"media": ("oversize.mp4", b"\x00" * (50 * 1024 * 1024), "video/mp4")},
+    )
+    assert r_ai_big_vid.status_code == 413
+
+    # 4. Verify web HTML, CSS, JS, and Flutter expose Remove Background, Upscale / Clean, Download PNG, all ratios, and Import Image or Video.
+    root = Path(__file__).resolve().parents[2]
+    html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
+    css = (root / "frontend" / "styles.css").read_text(encoding="utf-8")
+    js = (root / "frontend" / "app.js").read_text(encoding="utf-8")
+    dart = (root / "flutter_app" / "lib" / "main.dart").read_text(encoding="utf-8")
+
+    assert 'id="removeImage"' in html and "Remove Background" in html
+    assert 'id="upscaleImage"' in html and "Upscale / Clean" in html
+    assert 'id="downloadImage"' in html and "Download PNG" in html
+    assert 'id="aiAspect"' in html
+    assert 'id="aiMediaInput"' in html and "IMPORT IMAGE OR VIDEO" in html
+    assert ".ai-canvas:not(.has-media)" in css
+    assert "setAiMediaFile" in js and "#upscaleImage" in js
+    assert "Future<void> upscaleImage()" in dart
+    assert "Future<void> pickAiMedia()" in dart
+    assert "IMPORT IMAGE OR VIDEO" in dart
+
+    get_settings.cache_clear()
+    invalidate_model_sync_cache()
+
+
+def test_image_modes_binary_mime_and_better_onnx_recovery(monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    from backend import cutout_engine as ce
+    from backend.main import _validate_image_upload
+
+    # 1. Verify binary/octet-stream and image/x-webp MIME aliases + LA, P, RGBA, CMYK, WEBP conversions.
+    for ext, fmt, mode, color, ctype in [
+        ("p.png", "PNG", "P", 3, "binary/octet-stream"),
+        ("la.png", "PNG", "LA", (120, 200), "image/x-png"),
+        ("cmyk.jpg", "JPEG", "CMYK", (10, 40, 20, 5), "image/pjpeg"),
+        ("pic.webp", "WEBP", "RGBA", (90, 140, 250, 255), "image/x-webp"),
+    ]:
+        buf = BytesIO()
+        Image.new(mode, (90, 160), color).save(buf, format=fmt)
+        raw = buf.getvalue()
+        det_fmt, w, h, ratio = _validate_image_upload(raw, ext, ctype)
+        assert (w, h) == (90, 160)
+        assert ratio == "9:16"
+        rgba_im, dec_fmt = ce.decode_image_rgba(raw)
+        assert rgba_im.mode == "RGBA" and rgba_im.size == (90, 160)
+
+    # 2. Verify _run_onnx_cutout recovers cleanly when alpha_matting or birefnet-general ASPP throws ONNX error.
+    calls = []
+    out_buf = BytesIO()
+    Image.new("RGBA", (128, 228), (20, 200, 140, 255)).save(out_buf, format="PNG")
+    out_png = out_buf.getvalue()
+
+    class FakeRembg:
+        @staticmethod
+        def new_session(model_name, **kwargs):
+            return {"model": model_name}
+
+        @staticmethod
+        def remove(data, session=None, alpha_matting=False):
+            calls.append((session["model"], alpha_matting))
+            if session["model"] == "birefnet-general":
+                raise RuntimeError("ONNXRuntimeError: atrous_conv/Sum")
+            return out_png
+
+    import sys
+    monkeypatch.setitem(sys.modules, "rembg", FakeRembg)
+    monkeypatch.setattr(ce, "_SESSIONS", {})
+    prof = {"execution_providers": ["CPUExecutionProvider"], "max_dimension": 1024, "tier": "system-memory", "gpu_accelerated": False}
+    cutout_im, provs, used_model = ce._run_onnx_cutout(Image.new("RGBA", (64, 96), (255, 255, 255, 255)), "Better", prof)
+    assert used_model == "isnet-general-use"
+    assert ("birefnet-general", True) in calls
+    assert ("birefnet-general", False) in calls
+    assert ("isnet-general-use", False) in calls
+    assert cutout_im.size == (64, 96)
+    monkeypatch.setattr(ce, "_SESSIONS", {})
+
+
+def test_provider_reference_normalization_and_ui_ratio_resets(monkeypatch):
+    from io import BytesIO
+    from pathlib import Path
+    from PIL import Image
+    from backend.cutout_engine import composite_rgba
+    from backend.providers_client import _normalize_reference_png
+
+    # 1. Non-PNG / CMYK / EXIF-rotated inputs normalize cleanly to canonical RGBA PNG for providers & compositing.
+    exif = Image.Exif()
+    exif[274] = 6  # Rotate 90 CW -> 40x20 becomes 20x40
+    jpg_buf = BytesIO()
+    Image.new("RGB", (40, 20), (20, 120, 210)).save(jpg_buf, format="JPEG", exif=exif.tobytes())
+    norm_png = _normalize_reference_png(jpg_buf.getvalue())
+    with Image.open(BytesIO(norm_png)) as im:
+        assert im.format == "PNG"
+        assert im.mode == "RGBA"
+        assert im.size == (20, 40)
+
+    cmyk_buf = BytesIO()
+    Image.new("CMYK", (24, 24), (10, 20, 30, 5)).save(cmyk_buf, format="JPEG")
+    comp = composite_rgba(cmyk_buf.getvalue(), "White")
+    with Image.open(BytesIO(comp)) as im_comp:
+        assert im_comp.format == "PNG"
+        assert im_comp.size == (24, 24)
+
+    # 2. Verify web & Flutter reset ratio on re-import, handle video-before AI compare, and expose clear AI import errors.
+    root = Path(__file__).resolve().parents[2]
+    app_js = (root / "frontend" / "app.js").read_text(encoding="utf-8")
+    main_dart = (root / "flutter_app" / "lib" / "main.dart").read_text(encoding="utf-8")
+    assert "beforeIsVideo: state.aiMedia?.type === 'video'" in app_js
+    assert "options.beforeIsVideo === true" in app_js
+    assert "statusHint.classList.add('is-error')" in app_js
+    assert "_probeVideoRatio" in main_dart
+    assert "String? aiMediaError;" in main_dart
+
+
+
+
+
+
+

@@ -1,3 +1,7 @@
+import 'dart:typed_data';
+
 Future<void> ensureEmbeddedBackendRunning({String host = '127.0.0.1', int port = 49152}) async {}
 
 void stopEmbeddedBackendIfOwned() {}
+
+Future<Uint8List?> readPlatformFileBytes(String? path) async => null;

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 Process? _ownedBackendProcess;
 
@@ -61,4 +62,15 @@ void stopEmbeddedBackendIfOwned() {
     _ownedBackendProcess?.kill();
   } catch (_) {}
   _ownedBackendProcess = null;
+}
+
+Future<Uint8List?> readPlatformFileBytes(String? path) async {
+  if (path == null || path.trim().isEmpty) return null;
+  try {
+    final file = File(path);
+    if (await file.exists()) {
+      return await file.readAsBytes();
+    }
+  } catch (_) {}
+  return null;
 }

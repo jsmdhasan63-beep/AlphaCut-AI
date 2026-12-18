@@ -9,6 +9,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import 'desktop_runtime_stub.dart' if (dart.library.io) 'desktop_runtime_io.dart';
+import 'mobile_ai_runner.dart';
 import 'studio_theme.dart';
 
 void main() => runApp(const AlphaCutApp());
@@ -108,6 +109,7 @@ class _StudioHomeState extends State<StudioHome> {
   bool backendConnected = false;
   bool usingOfflineCatalog = false;
   String backendStatusMessage = 'Checking backend connection…';
+  Map<String, String> _mobileApiKeys = <String, String>{};
   Timer? _promoTimer;
   Timer? _promoHideTimer;
 
@@ -159,8 +161,16 @@ class _StudioHomeState extends State<StudioHome> {
       });
     }
     final saved = await loadSavedBackendUrl();
-    if (saved != null && saved.isNotEmpty && mounted) {
-      setState(() => _backendBaseUrl = _normalizeBackendUrl(saved));
+    final savedKeys = await loadSavedApiKeys();
+    if (mounted) {
+      setState(() {
+        if (saved != null && saved.isNotEmpty) {
+          _backendBaseUrl = _normalizeBackendUrl(saved);
+        }
+        if (savedKeys.isNotEmpty) {
+          _mobileApiKeys = savedKeys;
+        }
+      });
     }
     _verifyBridgeLaunch();
     unawaited(_refreshNvidiaStatus());
@@ -722,6 +732,26 @@ class _StudioHomeState extends State<StudioHome> {
                   const Divider(height: 20, color: Color(0xFF2A2A2A)),
                   Row(children: [
                     Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('STANDALONE API KEYS', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.8)),
+                        const SizedBox(height: 2),
+                        Text('Use AI Mode directly on mobile without a PC backend.', style: StudioTheme.textStyle(color: const Color(0xFF8C8C8C), fontSize: 9.5)),
+                      ]),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _openMobileApiKeysDialog();
+                      },
+                      style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8), minimumSize: Size.zero),
+                      icon: const Icon(Icons.vpn_key_outlined, size: 13),
+                      label: Text('API Keys (${_mobileApiKeys.values.where((v) => v.isNotEmpty).length})', style: const TextStyle(fontSize: 10)),
+                    ),
+                  ]),
+                  const Divider(height: 20, color: Color(0xFF2A2A2A)),
+                  Row(children: [
+                    Expanded(
                       child: Text(
                         'App $_appVersion · Keys preserved in AppData',
                         style: StudioTheme.textStyle(color: const Color(0xFF8C8C8C), fontSize: 10),
@@ -745,6 +775,82 @@ class _StudioHomeState extends State<StudioHome> {
       ),
     );
     endpointController.dispose();
+  }
+
+  Future<void> _openMobileApiKeysDialog() async {
+    final fields = <(String, String, String)>[
+      ('gemini', 'Gemini API Key', 'AIza...'),
+      ('openai', 'OpenAI API Key', 'sk-...'),
+      ('bria', 'Bria API Key', 'Bria token'),
+      ('aiml', 'AIML API Key', 'AIML key'),
+      ('openrouter', 'OpenRouter Key (Better Only)', 'sk-or-...'),
+      ('groq', 'Groq API Key', 'gsk_...'),
+      ('nvidia_nim', 'NVIDIA NIM API Key', 'nvapi-...'),
+    ];
+    final controllers = {
+      for (final f in fields) f.$1: TextEditingController(text: _mobileApiKeys[f.$1] ?? ''),
+    };
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: const Color(0xFF161616),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: Color(0xFF343434))),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(18),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              Row(children: [
+                Expanded(child: Text('Standalone API Keys', style: StudioTheme.textStyle(fontSize: 15, fontWeight: FontWeight.w700))),
+                IconButton(onPressed: () => Navigator.of(ctx).pop(), icon: const Icon(Icons.close, size: 18), tooltip: 'Close'),
+              ]),
+              Text('Saved privately on this device for direct AI Mode calls when no PC backend is connected.', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 10)),
+              const SizedBox(height: 12),
+              for (final f in fields) ...[
+                Text(f.$2, style: StudioTheme.textStyle(color: const Color(0xFFBEBEBE), fontSize: 10, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 4),
+                TextField(
+                  controller: controllers[f.$1],
+                  obscureText: true,
+                  style: StudioTheme.textStyle(fontSize: 11),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    hintText: f.$3,
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+              Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: () {
+                    final updated = <String, String>{
+                      for (final e in controllers.entries) e.key: e.value.text.trim(),
+                    };
+                    setState(() {
+                      _mobileApiKeys = updated;
+                      final count = updated.values.where((v) => v.isNotEmpty).length;
+                      notice = count > 0
+                          ? 'Saved $count mobile API key(s) on device.'
+                          : 'Removed saved device API keys.';
+                    });
+                    unawaited(saveApiKeys(updated));
+                    Navigator.of(ctx).pop();
+                  },
+                  icon: const Icon(Icons.check, size: 15),
+                  label: const Text('Save Keys'),
+                ),
+              ]),
+            ]),
+          ),
+        ),
+      ),
+    );
+    for (final c in controllers.values) {
+      c.dispose();
+    }
   }
 
   Future<void> _locateNvidiaModel(String modelId) async {
@@ -1313,7 +1419,52 @@ class _StudioHomeState extends State<StudioHome> {
     final (selEngine, selSub) = _currentSelectionFor('image', imageQuality);
     try {
       final reachable = backendConnected ? true : await _probeBackendReachable();
-      if (!reachable) throw Exception(_unreachableBackendMessage());
+      if (!reachable) {
+        if (defaultTargetPlatform == TargetPlatform.android) {
+          final hasDirectKey = (_mobileApiKeys['bria']?.isNotEmpty ?? false) ||
+              (_mobileApiKeys['gemini']?.isNotEmpty ?? false) ||
+              (_mobileApiKeys['openai']?.isNotEmpty ?? false) ||
+              (_mobileApiKeys['aiml']?.isNotEmpty ?? false);
+          if (hasDirectKey) {
+            final res = await MobileAiRunner.runDirect(
+              provider: selEngine.isNotEmpty ? selEngine : 'Auto',
+              mode: imageQuality == 'Better' ? 'Better' : 'Fast',
+              workflow: 'Upscale & Enhance',
+              prompt: 'Upscale and enhance image clarity cleanly while preserving subject details.',
+              subModel: selSub,
+              aspectRatio: imageAspect,
+              width: 1024,
+              height: 1024,
+              references: [bytes],
+              keys: _mobileApiKeys,
+            );
+            if (res.imageBytes != null && res.imageBytes!.isNotEmpty) {
+              if (!mounted) return;
+              setState(() {
+                imageOutput = res.imageBytes;
+                imageRevealTick++;
+                notice = 'Upscale / Clean completed via ${res.provider} (${res.model}).';
+              });
+              return;
+            }
+          }
+          final localPng = await runLocalMobileCutout(
+            bytes,
+            quality: 'Better',
+            backdrop: imageBackdrop,
+            aspectRatio: imageAspect,
+          );
+          if (localPng != null && localPng.isNotEmpty && mounted) {
+            setState(() {
+              imageOutput = localPng;
+              imageRevealTick++;
+              notice = 'Processed on-device (Android ONNX · u2netp). Add Bria/Gemini/OpenAI key in Studio Menu for cloud AI upscaling.';
+            });
+            return;
+          }
+        }
+        throw Exception(_unreachableBackendMessage());
+      }
       final request = http.MultipartRequest('POST', _apiUri('/api/enhance'));
       request.fields['provider'] = selEngine.isNotEmpty ? selEngine : 'Auto';
       request.fields['mode'] = imageQuality == 'Better' ? 'Better' : 'Fast';
@@ -1467,11 +1618,83 @@ class _StudioHomeState extends State<StudioHome> {
     });
     try {
       final reachable = backendConnected ? true : await _probeBackendReachable();
-      if (!reachable) throw Exception(_unreachableBackendMessage());
-      final request = http.MultipartRequest('POST', _apiUri('/api/ai/run'));
       final fullPrompt = prompt.isEmpty
           ? (isEnhance ? 'Workflow: $selectedTool. Enhance detail clarity cleanly.' : 'Workflow: $selectedTool. Cutout and refine subject cleanly.')
           : '$prompt\nWorkflow: $selectedTool. Camera: $camera. Look: $look.';
+      if (!reachable) {
+        final refList = <Uint8List>[];
+        if (aiMediaBytes != null && aiMediaBytes!.isNotEmpty) {
+          refList.add(aiMediaBytes!);
+        } else if (aiMediaFile != null) {
+          final mb = await _resolveFileBytes(aiMediaFile!);
+          if (mb != null && mb.isNotEmpty) refList.add(mb);
+        }
+        for (final ref in references) {
+          final rb = await _resolveFileBytes(ref);
+          if (rb != null && rb.isNotEmpty) refList.add(rb);
+        }
+        MobileAiResult? directRes;
+        String? directError;
+        try {
+          directRes = await MobileAiRunner.runDirect(
+            provider: chosenProv,
+            mode: aiQuality,
+            workflow: selectedTool,
+            prompt: fullPrompt,
+            subModel: selSub,
+            aspectRatio: effectiveAspect,
+            width: targetW,
+            height: targetH,
+            references: refList,
+            keys: _mobileApiKeys,
+          );
+        } catch (err) {
+          directError = err.toString().replaceFirst('Exception: ', '');
+        }
+        if (directRes != null && directRes.imageBytes != null && directRes.imageBytes!.isNotEmpty) {
+          final outRatio = await _probeImageRatio(directRes.imageBytes!);
+          if (!mounted) return;
+          setState(() {
+            aiOutput = directRes!.imageBytes;
+            aiOutputUrl = null;
+            aiOutputFilename = null;
+            aiOutputMediaType = 'image';
+            if (outRatio != null) aiNaturalRatio = outRatio;
+            aiRevealTick++;
+            notice = 'AI completed via ${directRes.provider} (${directRes.model}).';
+          });
+          return;
+        }
+        if (defaultTargetPlatform == TargetPlatform.android && refList.isNotEmpty) {
+          final localPng = await runLocalMobileCutout(
+            refList.first,
+            quality: aiQuality,
+            backdrop: 'Alpha',
+            aspectRatio: effectiveAspect,
+          );
+          if (localPng != null && localPng.isNotEmpty && mounted) {
+            final outRatio = await _probeImageRatio(localPng);
+            setState(() {
+              aiOutput = localPng;
+              aiOutputUrl = null;
+              aiOutputFilename = null;
+              aiOutputMediaType = 'image';
+              if (outRatio != null) aiNaturalRatio = outRatio;
+              aiRevealTick++;
+              notice = directRes?.directive != null
+                  ? '${directRes!.provider} (${directRes.model}) + Android ONNX: ${directRes.directive}'
+                  : 'Processed on-device (Android ONNX · u2netp). Add API keys in Studio Menu (⋮) → API Keys for cloud AI generation.';
+            });
+            return;
+          }
+        }
+        if (directRes?.directive != null && directRes!.directive!.isNotEmpty) {
+          if (mounted) showNotice('${directRes.provider} (${directRes.model}): ${directRes.directive}');
+          return;
+        }
+        throw Exception(directError ?? _unreachableBackendMessage());
+      }
+      final request = http.MultipartRequest('POST', _apiUri('/api/ai/run'));
       request.fields.addAll({
         'provider': chosenProv,
         'mode': aiQuality,

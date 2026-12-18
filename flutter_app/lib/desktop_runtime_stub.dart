@@ -19,3 +19,7 @@ Future<Uint8List?> runLocalMobileCutout(
   required String aspectRatio,
 }) async =>
     null;
+
+Future<Map<String, String>> loadSavedApiKeys() async => <String, String>{};
+
+Future<void> saveApiKeys(Map<String, String> keys) async {}

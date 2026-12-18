@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
 
@@ -145,4 +146,50 @@ Future<Uint8List?> runLocalMobileCutout(
     'aspectRatio': aspectRatio,
   });
   return out;
+}
+
+File _apiKeysConfigFile() {
+  final sep = Platform.pathSeparator;
+  if (Platform.isWindows) {
+    final base = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
+    return File('$base${sep}AlphaCutAI${sep}api_keys.json');
+  }
+  if (Platform.isMacOS) {
+    final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+    return File('$home${sep}Library${sep}Application Support${sep}AlphaCutAI${sep}api_keys.json');
+  }
+  if (Platform.isAndroid) {
+    const pkgFilesDir = '/data/user/0/com.alphacut.studio.alphacut_ai_studio/files';
+    if (Directory(pkgFilesDir).parent.existsSync()) {
+      return File('$pkgFilesDir${sep}api_keys.json');
+    }
+  }
+  final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+  return File('$home$sep.alphacut_ai${sep}api_keys.json');
+}
+
+Future<Map<String, String>> loadSavedApiKeys() async {
+  try {
+    final file = _apiKeysConfigFile();
+    if (await file.exists()) {
+      final raw = jsonDecode(await file.readAsString());
+      if (raw is Map) {
+        return raw.map((k, v) => MapEntry(k.toString(), (v ?? '').toString().trim()));
+      }
+    }
+  } catch (_) {}
+  return <String, String>{};
+}
+
+Future<void> saveApiKeys(Map<String, String> keys) async {
+  try {
+    final clean = <String, String>{};
+    keys.forEach((k, v) {
+      final trimmed = v.trim();
+      if (trimmed.isNotEmpty) clean[k] = trimmed;
+    });
+    final file = _apiKeysConfigFile();
+    await file.parent.create(recursive: true);
+    await file.writeAsString(jsonEncode(clean), flush: true);
+  } catch (_) {}
 }

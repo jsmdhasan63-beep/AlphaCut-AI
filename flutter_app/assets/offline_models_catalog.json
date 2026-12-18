@@ -773,6 +773,27 @@
             ]
           },
           {
+            "id": "OpenRouter",
+            "label": "OpenRouter",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "mode_tier": "Better",
+            "ai_mode_only": true,
+            "sub_models": [
+              {
+                "id": "google/gemini-2.5-flash-image-preview",
+                "label": "google/gemini-2.5-flash-image-preview",
+                "role": "OpenRouter Better AI Mode model",
+                "mode_tier": "Better",
+                "ai_mode_only": true,
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
             "id": "OpenAI",
             "label": "OpenAI",
             "default": false,

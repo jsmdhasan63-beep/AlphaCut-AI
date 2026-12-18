@@ -15,7 +15,7 @@ if exist "%BACKEND_BIN%" (
     for /L %%i in (1,1,20) do (
       powershell -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing '%HEALTH_URL%' -TimeoutSec 1 | Out-Null; exit 0 } catch { exit 1 }" >nul 2>&1
       if not errorlevel 1 goto :backend_ready
-      timeout /t 1 /nobreak >nul
+      ping -n 2 127.0.0.1 >nul
     )
   )
 ) else (
@@ -27,7 +27,7 @@ if exist "%BACKEND_BIN%" (
     for /L %%i in (1,1,20) do (
       powershell -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing '%HEALTH_URL%' -TimeoutSec 1 | Out-Null; exit 0 } catch { exit 1 }" >nul 2>&1
       if not errorlevel 1 goto :backend_ready
-      timeout /t 1 /nobreak >nul
+      ping -n 2 127.0.0.1 >nul
     )
   )
 )

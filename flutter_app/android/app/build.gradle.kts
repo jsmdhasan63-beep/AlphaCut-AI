@@ -48,3 +48,8 @@ flutter {
     source = "../.."
 }
 
+dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
+}
+

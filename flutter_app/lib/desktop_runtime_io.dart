@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'dart:typed_data';
+import 'package:flutter/services.dart';
 
 Process? _ownedBackendProcess;
 
@@ -127,4 +127,22 @@ Future<void> saveBackendUrl(String url) async {
     await file.parent.create(recursive: true);
     await file.writeAsString(url.trim(), flush: true);
   } catch (_) {}
+}
+
+const MethodChannel _mobileCutoutChannel = MethodChannel('com.alphacut.studio/cutout');
+
+Future<Uint8List?> runLocalMobileCutout(
+  Uint8List imageBytes, {
+  required String quality,
+  required String backdrop,
+  required String aspectRatio,
+}) async {
+  if (!Platform.isAndroid) return null;
+  final out = await _mobileCutoutChannel.invokeMethod<Uint8List>('removeBackground', <String, dynamic>{
+    'bytes': imageBytes,
+    'quality': quality,
+    'backdrop': backdrop,
+    'aspectRatio': aspectRatio,
+  });
+  return out;
 }

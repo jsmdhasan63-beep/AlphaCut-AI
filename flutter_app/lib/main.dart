@@ -944,10 +944,15 @@ class _StudioHomeState extends State<StudioHome> {
 
   String _formatRequestError(Object error) {
     if (error is TimeoutException) {
-      return 'Request timed out — the backend or AI provider took too long to respond.';
+      return 'Request timed out — check your connection to $_backendBaseUrl or tap Retry.';
     }
     final raw = error.toString().replaceFirst('Exception: ', '');
-    if (raw.contains('SocketException') || raw.contains('Connection refused') || raw.contains('Failed host lookup')) {
+    if (raw.contains('SocketException') ||
+        raw.contains('SocketConnection') ||
+        raw.contains('Connection refused') ||
+        raw.contains('Connection timed out') ||
+        raw.contains('errno = 110') ||
+        raw.contains('Failed host lookup')) {
       return 'Cannot reach AlphaCut backend at $_backendBaseUrl. Open Studio Menu (⋮) → Backend Server to enter http://<PC_IP>:49152 or a hosted HTTPS URL, then retry.';
     }
     return raw;
@@ -1082,6 +1087,8 @@ class _StudioHomeState extends State<StudioHome> {
       notice = 'Analyzing imported video aspect ratio…';
     });
     try {
+      final reachable = backendConnected ? true : await _probeBackendReachable();
+      if (!reachable) throw Exception(_unreachableBackendMessage());
       final request = http.MultipartRequest('POST', _apiUri('/api/video/validate'));
       request.fields['quality'] = aiQuality;
       request.fields['aspect_ratio'] = aiAspect;
@@ -1185,6 +1192,37 @@ class _StudioHomeState extends State<StudioHome> {
     return base.replace(path: '$basePath$cleanPath');
   }
 
+  Future<bool> _probeBackendReachable({Duration timeout = const Duration(milliseconds: 1800)}) async {
+    try {
+      final resp = await http.get(_apiUri('/api/health')).timeout(timeout);
+      final ok = resp.statusCode == 200;
+      if (mounted && ok != backendConnected) {
+        setState(() {
+          backendConnected = ok;
+          if (ok) {
+            usingOfflineCatalog = false;
+            backendStatusMessage = 'Connected · $_backendBaseUrl';
+          }
+        });
+      }
+      return ok;
+    } catch (_) {
+      if (mounted && backendConnected) {
+        setState(() {
+          backendConnected = false;
+          backendStatusMessage = defaultTargetPlatform == TargetPlatform.android
+              ? 'Backend unreachable at $_backendBaseUrl · Showing offline model catalog'
+              : 'Local backend unreachable at $_backendBaseUrl · Showing offline model catalog';
+        });
+      }
+      return false;
+    }
+  }
+
+  String _unreachableBackendMessage() => defaultTargetPlatform == TargetPlatform.android
+      ? 'Cannot reach AlphaCut backend at $_backendBaseUrl. Open Studio Menu (⋮) → Backend Server to enter your PC LAN IP (http://<PC_IP>:49152) or hosted HTTPS URL.'
+      : 'Cannot reach AlphaCut backend at $_backendBaseUrl. Start the backend or configure Backend Server URL in Studio Menu (⋮).';
+
   Future<void> processImage() async {
     if (imageFile == null) return showNotice('Choose an image first.');
     final bytes = imageBytes ?? await _resolveFileBytes(imageFile!);
@@ -1197,6 +1235,30 @@ class _StudioHomeState extends State<StudioHome> {
     });
     final (selEngine, selSub) = _currentSelectionFor('image', imageQuality);
     try {
+      final reachable = backendConnected ? true : await _probeBackendReachable();
+      if (!reachable) {
+        if (defaultTargetPlatform == TargetPlatform.android) {
+          if (mounted) {
+            setState(() => notice = 'Backend offline · Running on-device Android ONNX cutout (u2netp)…');
+          }
+          final localPng = await runLocalMobileCutout(
+            bytes,
+            quality: imageQuality,
+            backdrop: imageBackdrop,
+            aspectRatio: imageAspect,
+          );
+          if (localPng != null && localPng.isNotEmpty) {
+            if (!mounted) return;
+            setState(() {
+              imageOutput = localPng;
+              imageRevealTick++;
+              notice = 'Background removed on-device (Android ONNX · u2netp).';
+            });
+            return;
+          }
+        }
+        throw Exception(_unreachableBackendMessage());
+      }
       final request = http.MultipartRequest('POST', _apiUri('/api/cutout'));
       request.fields['quality'] = imageQuality;
       request.fields['backdrop'] = imageBackdrop;
@@ -1250,6 +1312,8 @@ class _StudioHomeState extends State<StudioHome> {
     });
     final (selEngine, selSub) = _currentSelectionFor('image', imageQuality);
     try {
+      final reachable = backendConnected ? true : await _probeBackendReachable();
+      if (!reachable) throw Exception(_unreachableBackendMessage());
       final request = http.MultipartRequest('POST', _apiUri('/api/enhance'));
       request.fields['provider'] = selEngine.isNotEmpty ? selEngine : 'Auto';
       request.fields['mode'] = imageQuality == 'Better' ? 'Better' : 'Fast';
@@ -1318,6 +1382,8 @@ class _StudioHomeState extends State<StudioHome> {
     setState(() { isProcessing = true; activeLoadingWorkspace = 1; notice = 'Validating video…'; });
     final (selEngine, selSub) = _currentSelectionFor('video', videoQuality);
     try {
+      final reachable = backendConnected ? true : await _probeBackendReachable();
+      if (!reachable) throw Exception(_unreachableBackendMessage());
       final request = http.MultipartRequest('POST', _apiUri('/api/video/validate'));
       request.fields['quality'] = videoQuality;
       request.fields['aspect_ratio'] = videoAspect;
@@ -1400,6 +1466,8 @@ class _StudioHomeState extends State<StudioHome> {
           : 'Running $aiQuality Mode via $chosenProv…';
     });
     try {
+      final reachable = backendConnected ? true : await _probeBackendReachable();
+      if (!reachable) throw Exception(_unreachableBackendMessage());
       final request = http.MultipartRequest('POST', _apiUri('/api/ai/run'));
       final fullPrompt = prompt.isEmpty
           ? (isEnhance ? 'Workflow: $selectedTool. Enhance detail clarity cleanly.' : 'Workflow: $selectedTool. Cutout and refine subject cleanly.')

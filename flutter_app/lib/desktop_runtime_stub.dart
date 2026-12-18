@@ -11,3 +11,11 @@ Future<String?> writePlatformFileBytes(String? path, Uint8List bytes, {String? r
 Future<String?> loadSavedBackendUrl() async => null;
 
 Future<void> saveBackendUrl(String url) async {}
+
+Future<Uint8List?> runLocalMobileCutout(
+  Uint8List imageBytes, {
+  required String quality,
+  required String backdrop,
+  required String aspectRatio,
+}) async =>
+    null;

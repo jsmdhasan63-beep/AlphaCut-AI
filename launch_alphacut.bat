@@ -3,10 +3,20 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 set "HOST=127.0.0.1"
+set "LAN_MODE=0"
+if /I "%~1"=="--lan" (
+  set "HOST=0.0.0.0"
+  set "LAN_MODE=1"
+)
 set "PORT=49152"
-set "HEALTH_URL=http://%HOST%:%PORT%/api/health"
+set "HEALTH_URL=http://127.0.0.1:%PORT%/api/health"
 set "BACKEND_BIN=%~dp0backend_bin\alphacut-backend.exe"
 set "APP_EXE=%~dp0alphacut_ai_studio.exe"
+
+if "%LAN_MODE%"=="1" (
+  for /f "usebackq delims=" %%I in (`powershell -NoProfile -Command "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -notmatch 'Loopback|vEthernet' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1 -ExpandProperty IPAddress)"`) do set "PC_LAN_IP=%%I"
+  if defined PC_LAN_IP echo [AlphaCut AI] LAN Mode active. In Android App Backend Server enter: http://!PC_LAN_IP!:%PORT%
+)
 
 if exist "%BACKEND_BIN%" (
   powershell -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing '%HEALTH_URL%' -TimeoutSec 1 | Out-Null; exit 0 } catch { exit 1 }" >nul 2>&1

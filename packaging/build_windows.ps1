@@ -32,6 +32,7 @@ $BackendDst = Join-Path $Stage "backend_bin"
 Copy-Item -Recurse -Force $BackendSrc $BackendDst
 Copy-Item -Force (Join-Path $Root ".env.example") (Join-Path $Stage ".env.example")
 Copy-Item -Force (Join-Path $Root "VERSION") (Join-Path $Stage "VERSION")
+Copy-Item -Force (Join-Path $Root "launch_alphacut.bat") (Join-Path $Stage "launch_alphacut.bat")
 
 Compress-Archive -Path "$Stage\*" -DestinationPath $ZipPath -Force
 $Hash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLower()

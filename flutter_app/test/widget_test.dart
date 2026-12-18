@@ -23,33 +23,37 @@ void main() {
     expect(find.byIcon(Icons.extension_outlined), findsOneWidget); // only inside hero banner, not in topBar (tooltip absent)
     expect(find.byTooltip('Connected NLE plugin'), findsNothing);
 
-    expect(find.text('ALPHACUT AI STUDIO · 0.3.0 beta'), findsOneWidget);
+    expect(find.text('ALPHACUT AI STUDIO · 0.3.1 beta'), findsOneWidget);
     expect(find.textContaining('Inline (Kaggle)'), findsNothing);
 
-    // Image workspace renders a compact single model selector pill instead of multi-row strips.
-    expect(find.text('No models ready'), findsOneWidget);
+    // Offline fallback catalog loads when backend is unreachable so models render instead of an empty list.
+    expect(find.text('Local ONNX · isnet-general-use'), findsOneWidget);
+    expect(find.text('● Offline Catalog'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
     expect(find.text('Groq · Default'), findsNothing);
     expect(find.text('NVIDIA Online Slot 3 (.env)'), findsNothing);
 
-    await tester.tap(find.text('No models ready'));
+    await tester.tap(find.text('Local ONNX · isnet-general-use'));
     await tester.pumpAndSettle();
     expect(find.text('AVAILABLE MODELS'), findsOneWidget);
-    expect(find.text('0 READY'), findsOneWidget);
+    expect(find.text('4 READY'), findsOneWidget);
     expect(find.byTooltip('Sync Models'), findsOneWidget);
-    expect(find.text('Add an API key or install a local model to unlock models'), findsOneWidget);
+    expect(find.text('isnet-general-use'), findsWidgets);
+    expect(find.text('birefnet-general'), findsOneWidget);
+    expect(find.text('NVIDIA Offline'), findsOneWidget);
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
 
-    // Video workspace shows the same single compact model trigger.
+    // Video workspace shows the same single compact model trigger with offline catalog models.
     await tester.tap(find.text('Video').first);
     await tester.pumpAndSettle();
-    expect(find.text('No models ready'), findsOneWidget);
+    expect(find.text('Local ONNX · isnet-general-use'), findsOneWidget);
 
-    // AI Mode shows the single compact model button without legacy chip rows.
+    // AI Mode shows the bundled AI API catalog (Groq, NVIDIA NIM, OpenAI, Gemini, AIML) without legacy chip rows.
     await tester.tap(find.text('AI Mode'));
     await tester.pumpAndSettle();
     expect(find.text('Direct the next frame'), findsOneWidget);
-    expect(find.text('No models ready'), findsOneWidget);
+    expect(find.text('Groq · llama-4-scout-17b-16e-instruct · Catalog'), findsOneWidget);
     expect(find.text('GENERATION MODELS'), findsNothing);
     expect(find.text('0 / 2'), findsNothing);
 
@@ -57,6 +61,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Plugins & Offline Models'), findsOneWidget);
     expect(find.text('Plugins'), findsOneWidget);
+    expect(find.text('BACKEND SERVER'), findsOneWidget);
+    expect(find.text('Unreachable'), findsOneWidget);
+    expect(find.text('Connect'), findsOneWidget);
     expect(find.text('OFFLINE NVIDIA MODELS'), findsOneWidget);
     expect(find.text('0 / 2'), findsOneWidget);
     expect(find.text('Locate'), findsNWidgets(2));

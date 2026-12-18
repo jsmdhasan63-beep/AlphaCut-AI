@@ -5,6 +5,7 @@ import 'dart:ui' show ImageFilter, instantiateImageCodec;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import 'desktop_runtime_stub.dart' if (dart.library.io) 'desktop_runtime_io.dart';
@@ -103,12 +104,30 @@ class _StudioHomeState extends State<StudioHome> {
   Map<String, dynamic>? updateInfo;
   bool checkingUpdate = false;
   bool applyingUpdate = false;
-  late String _backendBaseUrl = defaultTargetPlatform == TargetPlatform.android ? 'http://10.0.2.2:49152' : 'http://127.0.0.1:49152';
+  late String _backendBaseUrl = _defaultBackendUrl;
+  bool backendConnected = false;
+  bool usingOfflineCatalog = false;
+  String backendStatusMessage = 'Checking backend connection…';
   Timer? _promoTimer;
   Timer? _promoHideTimer;
 
-  static const String _appVersion = '0.3.0-beta';
+  static const String _appVersion = '0.3.1-beta';
   static const String _githubLatestReleaseUrl = 'https://api.github.com/repos/jsmdhasan63-beep/AlphaCut-AI/releases/latest';
+
+  static String get _defaultBackendUrl =>
+      defaultTargetPlatform == TargetPlatform.android ? 'http://10.0.2.2:49152' : 'http://127.0.0.1:49152';
+
+  String _normalizeBackendUrl(String raw) {
+    var cleaned = raw.trim();
+    if (cleaned.isEmpty) return _defaultBackendUrl;
+    if (!cleaned.startsWith('http://') && !cleaned.startsWith('https://')) {
+      cleaned = 'http://$cleaned';
+    }
+    while (cleaned.endsWith('/') && cleaned.length > 8) {
+      cleaned = cleaned.substring(0, cleaned.length - 1);
+    }
+    return cleaned;
+  }
 
   String get _updatePlatform {
     switch (defaultTargetPlatform) {
@@ -127,17 +146,32 @@ class _StudioHomeState extends State<StudioHome> {
   void initState() {
     super.initState();
     _startPromoBannerCycle();
+    unawaited(_initStudioRuntime());
+  }
+
+  Future<void> _initStudioRuntime() async {
+    final fallback = await _loadOfflineCatalogAsset();
+    if (fallback != null && mounted && availableModelsData == null) {
+      setState(() {
+        availableModelsData = fallback;
+        usingOfflineCatalog = true;
+        backendStatusMessage = 'Connecting to $_backendBaseUrl…';
+      });
+    }
+    final saved = await loadSavedBackendUrl();
+    if (saved != null && saved.isNotEmpty && mounted) {
+      setState(() => _backendBaseUrl = _normalizeBackendUrl(saved));
+    }
     _verifyBridgeLaunch();
-    _refreshNvidiaStatus();
-    _syncAvailableModels();
-    _checkAppUpdate();
-    unawaited(ensureEmbeddedBackendRunning().then((_) {
-      if (mounted) {
-        _refreshNvidiaStatus();
-        _syncAvailableModels();
-        _checkAppUpdate();
-      }
-    }));
+    unawaited(_refreshNvidiaStatus());
+    unawaited(_syncAvailableModels());
+    unawaited(_checkAppUpdate());
+    await ensureEmbeddedBackendRunning();
+    if (mounted) {
+      unawaited(_refreshNvidiaStatus());
+      unawaited(_syncAvailableModels());
+      unawaited(_checkAppUpdate());
+    }
   }
 
   ((int, int, int), bool, String) _parseSemver(String raw) {
@@ -282,28 +316,66 @@ class _StudioHomeState extends State<StudioHome> {
     }
   }
 
+  Future<Map<String, dynamic>?> _loadOfflineCatalogAsset() async {
+    try {
+      final raw = await rootBundle.loadString('assets/offline_models_catalog.json');
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {}
+    return null;
+  }
+
   Future<void> _syncAvailableModels({bool forceLive = false, bool showFeedback = false}) async {
-    if (mounted) setState(() => syncingModels = true);
+    if (mounted) {
+      setState(() {
+        syncingModels = true;
+        if (!backendConnected) {
+          backendStatusMessage = 'Connecting to $_backendBaseUrl…';
+        }
+      });
+    }
     try {
       final uri = _apiUri(forceLive ? '/api/models/sync' : '/api/models/available');
       final resp = forceLive
           ? await http.post(uri).timeout(const Duration(seconds: 6))
           : await http.get(uri).timeout(const Duration(seconds: 3));
-      if (resp.statusCode == 200 && mounted) {
+      if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        if (!mounted) return;
         setState(() {
           availableModelsData = data;
+          backendConnected = true;
+          usingOfflineCatalog = false;
+          backendStatusMessage = 'Connected · $_backendBaseUrl';
           internetConnected = (data['internet_connected'] as bool?) ?? internetConnected;
           final count = (data['available_count'] as int?) ?? 0;
           if (showFeedback) {
             notice = count > 0
-                ? 'Synced $count available model provider(s).'
-                : 'Add an API key or install a local model to unlock models.';
+                ? 'Synced $count available model provider(s) from $_backendBaseUrl.'
+                : 'Connected to $_backendBaseUrl. Add an API key or install a local model to unlock models.';
           }
         });
+        return;
       }
+      throw Exception('HTTP ${resp.statusCode}');
     } catch (_) {
-      if (showFeedback && mounted) showNotice('Could not reach backend to sync models.');
+      final fallback = await _loadOfflineCatalogAsset();
+      if (!mounted) return;
+      setState(() {
+        backendConnected = false;
+        usingOfflineCatalog = fallback != null;
+        if (fallback != null && (availableModelsData == null || availableModelsData?['offline_catalog'] == true || forceLive)) {
+          availableModelsData = fallback;
+        }
+        backendStatusMessage = defaultTargetPlatform == TargetPlatform.android
+            ? 'Backend unreachable at $_backendBaseUrl · Showing offline model catalog'
+            : 'Local backend unreachable at $_backendBaseUrl · Showing offline model catalog';
+        if (showFeedback) {
+          notice = defaultTargetPlatform == TargetPlatform.android
+              ? 'Backend unreachable at $_backendBaseUrl. Showing bundled offline catalog. Set http://<PC_IP>:49152 or HTTPS URL in Backend Server settings.'
+              : 'Could not reach backend at $_backendBaseUrl. Showing bundled offline model catalog.';
+        }
+      });
     } finally {
       if (mounted) setState(() => syncingModels = false);
     }
@@ -592,30 +664,54 @@ class _StudioHomeState extends State<StudioHome> {
                   const Divider(height: 24, color: Color(0xFF2A2A2A)),
                   _nvidiaModelsCard(hwSummary: hwLine, onAfterAction: () => Navigator.of(ctx).pop()),
                   const Divider(height: 20, color: Color(0xFF2A2A2A)),
-                  Text('BACKEND SERVER', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.8)),
+                  Row(children: [
+                    Expanded(child: Text('BACKEND SERVER', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.8))),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: backendConnected ? const Color(0x1F12F1A8) : const Color(0x1EF59E0B),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: backendConnected ? const Color(0x5512F1A8) : const Color(0x55F59E0B)),
+                      ),
+                      child: Text(
+                        backendConnected ? 'Connected' : 'Unreachable',
+                        style: StudioTheme.textStyle(fontSize: 9, fontWeight: FontWeight.w700, color: backendConnected ? const Color(0xFF12F1A8) : const Color(0xFFFCD34D)),
+                      ),
+                    ),
+                  ]),
+                  const SizedBox(height: 4),
+                  Text(
+                    defaultTargetPlatform == TargetPlatform.android
+                        ? 'Use http://<PC_IP>:49152 on same Wi-Fi, or a hosted HTTPS URL.'
+                        : 'Default: http://127.0.0.1:49152 (or custom LAN/HTTPS backend).',
+                    style: StudioTheme.textStyle(color: const Color(0xFF8C8C8C), fontSize: 9.5),
+                  ),
                   const SizedBox(height: 6),
                   Row(children: [
                     Expanded(
                       child: TextField(
                         controller: endpointController,
                         style: StudioTheme.textStyle(fontSize: 11),
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           isDense: true,
-                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                          hintText: 'http://127.0.0.1:49152',
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          hintText: _defaultBackendUrl,
                         ),
                       ),
                     ),
                     const SizedBox(width: 8),
                     OutlinedButton.icon(
                       onPressed: () {
-                        final raw = endpointController.text.trim();
-                        if (raw.isNotEmpty) {
-                          setState(() => _backendBaseUrl = raw.startsWith('http://') || raw.startsWith('https://') ? raw : 'http://$raw');
-                          _refreshNvidiaStatus();
-                          _syncAvailableModels(forceLive: true, showFeedback: true);
-                          _checkAppUpdate();
-                        }
+                        final normalized = _normalizeBackendUrl(endpointController.text);
+                        setState(() {
+                          _backendBaseUrl = normalized;
+                          backendConnected = false;
+                          backendStatusMessage = 'Connecting to $normalized…';
+                        });
+                        unawaited(saveBackendUrl(normalized));
+                        unawaited(_refreshNvidiaStatus());
+                        unawaited(_syncAvailableModels(forceLive: true, showFeedback: true));
+                        unawaited(_checkAppUpdate());
                         Navigator.of(ctx).pop();
                       },
                       style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8), minimumSize: Size.zero),
@@ -627,7 +723,7 @@ class _StudioHomeState extends State<StudioHome> {
                   Row(children: [
                     Expanded(
                       child: Text(
-                        'App 0.3.0-beta · Keys preserved in AppData',
+                        'App $_appVersion · Keys preserved in AppData',
                         style: StudioTheme.textStyle(color: const Color(0xFF8C8C8C), fontSize: 10),
                       ),
                     ),
@@ -852,7 +948,7 @@ class _StudioHomeState extends State<StudioHome> {
     }
     final raw = error.toString().replaceFirst('Exception: ', '');
     if (raw.contains('SocketException') || raw.contains('Connection refused') || raw.contains('Failed host lookup')) {
-      return 'Cannot reach local AlphaCut backend ($_apiHost:49152). Ensure the backend is running.';
+      return 'Cannot reach AlphaCut backend at $_backendBaseUrl. Open Studio Menu (⋮) → Backend Server to enter http://<PC_IP>:49152 or a hosted HTTPS URL, then retry.';
     }
     return raw;
   }
@@ -1082,7 +1178,6 @@ class _StudioHomeState extends State<StudioHome> {
     return readPlatformFileBytes(file.path);
   }
 
-  String get _apiHost => Uri.tryParse(_backendBaseUrl)?.host ?? (defaultTargetPlatform == TargetPlatform.android ? '10.0.2.2' : '127.0.0.1');
   Uri _apiUri(String path) {
     final base = Uri.tryParse(_backendBaseUrl.trim()) ?? Uri.http('127.0.0.1:49152');
     final cleanPath = path.startsWith('/') ? path : '/$path';
@@ -1966,6 +2061,49 @@ class _StudioHomeState extends State<StudioHome> {
                     ),
                   ]),
                   const Divider(height: 18, color: Color(0x1FFFFFFF)),
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: backendConnected ? const Color(0x1412F1A8) : const Color(0x14F59E0B),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: backendConnected ? const Color(0x4412F1A8) : const Color(0x44F59E0B)),
+                    ),
+                    child: Row(children: [
+                      Icon(
+                        backendConnected ? Icons.cloud_done_outlined : Icons.cloud_off_outlined,
+                        size: 14,
+                        color: backendConnected ? const Color(0xFF12F1A8) : const Color(0xFFFCD34D),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          backendStatusMessage,
+                          style: StudioTheme.textStyle(fontSize: 10, color: const Color(0xFFE5E5E5)),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      TextButton(
+                        onPressed: syncingModels
+                            ? null
+                            : () async {
+                                await _syncAvailableModels(forceLive: true, showFeedback: true);
+                                if (ctx.mounted) setModalState(() {});
+                              },
+                        style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), minimumSize: Size.zero),
+                        child: Text(syncingModels ? 'Syncing…' : 'Retry', style: const TextStyle(fontSize: 10, color: Color(0xFF12F1A8))),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          Navigator.of(ctx).pop();
+                          _openStudioMenu();
+                        },
+                        style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), minimumSize: Size.zero),
+                        child: const Text('URL', style: TextStyle(fontSize: 10)),
+                      ),
+                    ]),
+                  ),
                   if (providers.isEmpty) ...[
                     Container(
                       width: double.infinity,
@@ -2052,16 +2190,40 @@ class _StudioHomeState extends State<StudioHome> {
     final sub = _resolveSelectedSubModel(prov, subId);
     final ready = prov != null;
     final missingWeights = ready && (prov['weights_present'] == false || sub?['weights_present'] == false);
+    final suffixTag = usingOfflineCatalog && prov?['source'] != 'local' ? ' · Catalog' : '';
     final buttonText = !ready
         ? 'No models ready'
         : (missingWeights
             ? '${prov['label']}${sub != null ? ' · ${sub['label']} (Weights not downloaded)' : ' (Weights not downloaded)'}'
-            : '${prov['label']}${sub != null ? ' · ${sub['label']}' : ''}');
+            : '${prov['label']}${sub != null ? ' · ${sub['label']}$suffixTag' : suffixTag}');
     final Color dotColor = !ready
         ? const Color(0xFF6B7280)
-        : (missingWeights ? const Color(0xFFF59E0B) : const Color(0xFF12F1A8));
+        : (missingWeights || usingOfflineCatalog ? const Color(0xFFF59E0B) : const Color(0xFF12F1A8));
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text(labelTitle, style: const TextStyle(color: Color(0xFF929292), fontSize: 9, letterSpacing: 1.1)),
+      Row(mainAxisSize: MainAxisSize.min, children: [
+        Text(labelTitle, style: const TextStyle(color: Color(0xFF929292), fontSize: 9, letterSpacing: 1.1)),
+        const SizedBox(width: 8),
+        Text(
+          backendConnected ? '● Backend Connected' : (usingOfflineCatalog ? '● Offline Catalog' : '● Connecting…'),
+          style: TextStyle(
+            color: backendConnected ? const Color(0xFF12F1A8) : const Color(0xFFFCD34D),
+            fontSize: 9,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(width: 4),
+        InkWell(
+          onTap: syncingModels ? null : () => _syncAvailableModels(forceLive: true, showFeedback: true),
+          borderRadius: BorderRadius.circular(6),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+            child: Text(
+              syncingModels ? 'Syncing…' : 'Retry',
+              style: const TextStyle(color: Color(0xFF12F1A8), fontSize: 9, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
+      ]),
       const SizedBox(height: 7),
       InkWell(
         borderRadius: BorderRadius.circular(10),
@@ -2338,7 +2500,7 @@ class _StudioHomeState extends State<StudioHome> {
   ]);
 
   Widget _notice(String message) => Container(width: double.infinity, padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: const Color(0xFF252525), border: Border.all(color: const Color(0xFF414141)), borderRadius: BorderRadius.circular(10)), child: Text(message, style: const TextStyle(color: Color(0xFFBEBEBE), fontSize: 11)));
-  Widget _footer(bool compact) => Padding(padding: const EdgeInsets.symmetric(vertical: 16), child: Row(children: [const Text('ALPHACUT AI STUDIO · 0.3.0 beta', style: TextStyle(color: Color(0xFF777777), fontSize: 8, letterSpacing: 1)), const Spacer(), if (!compact) const Text('LOCAL-FIRST  ·  PRIVATE BY DEFAULT', style: TextStyle(color: Color(0xFF777777), fontSize: 8, letterSpacing: 1))]));
+  Widget _footer(bool compact) => Padding(padding: const EdgeInsets.symmetric(vertical: 16), child: Row(children: [const Text('ALPHACUT AI STUDIO · 0.3.1 beta', style: TextStyle(color: Color(0xFF777777), fontSize: 8, letterSpacing: 1)), const Spacer(), if (!compact) const Text('LOCAL-FIRST  ·  PRIVATE BY DEFAULT', style: TextStyle(color: Color(0xFF777777), fontSize: 8, letterSpacing: 1))]));
 }
 
 class _PreviewStageCard extends StatefulWidget {

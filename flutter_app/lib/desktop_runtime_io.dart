@@ -89,3 +89,42 @@ Future<String?> writePlatformFileBytes(String? path, Uint8List bytes, {String? r
   await file.writeAsBytes(bytes, flush: true);
   return file.path;
 }
+
+File _backendUrlConfigFile() {
+  final sep = Platform.pathSeparator;
+  if (Platform.isWindows) {
+    final base = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
+    return File('$base${sep}AlphaCutAI${sep}backend_url.txt');
+  }
+  if (Platform.isMacOS) {
+    final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+    return File('$home${sep}Library${sep}Application Support${sep}AlphaCutAI${sep}backend_url.txt');
+  }
+  if (Platform.isAndroid) {
+    const pkgFilesDir = '/data/user/0/com.alphacut.studio.alphacut_ai_studio/files';
+    if (Directory(pkgFilesDir).parent.existsSync()) {
+      return File('$pkgFilesDir${sep}backend_url.txt');
+    }
+  }
+  final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+  return File('$home$sep.alphacut_ai${sep}backend_url.txt');
+}
+
+Future<String?> loadSavedBackendUrl() async {
+  try {
+    final file = _backendUrlConfigFile();
+    if (await file.exists()) {
+      final val = (await file.readAsString()).trim();
+      if (val.isNotEmpty) return val;
+    }
+  } catch (_) {}
+  return null;
+}
+
+Future<void> saveBackendUrl(String url) async {
+  try {
+    final file = _backendUrlConfigFile();
+    await file.parent.create(recursive: true);
+    await file.writeAsString(url.trim(), flush: true);
+  } catch (_) {}
+}

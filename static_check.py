@@ -30,7 +30,7 @@ assert len(ids) == len(set(ids)), f"Duplicate HTML IDs detected: {ids}"
 # 2. Spellcheck, popover containment & chip rules
 assert '<body spellcheck="false">' in html
 assert "spellcheck', 'false'" in js
-assert "0.3.0 beta" in html and "0.3.0 beta" in dart
+assert "0.3.0 beta" in html and "0.3.1 beta" in dart
 assert "Inline (Kaggle)" not in html and "Inline (Kaggle)" not in js and "Inline (Kaggle)" not in dart
 assert 'id="imageModelTrigger"' in html and 'id="videoModelTrigger"' in html and 'id="aiModelTrigger"' in html
 assert 'id="imageModelPopover"' in html and 'id="videoModelPopover"' in html and 'id="aiModelPopover"' in html

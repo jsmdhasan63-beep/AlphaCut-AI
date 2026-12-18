@@ -7,3 +7,7 @@ void stopEmbeddedBackendIfOwned() {}
 Future<Uint8List?> readPlatformFileBytes(String? path) async => null;
 
 Future<String?> writePlatformFileBytes(String? path, Uint8List bytes, {String? requiredExt}) async => path;
+
+Future<String?> loadSavedBackendUrl() async => null;
+
+Future<void> saveBackendUrl(String url) async {}

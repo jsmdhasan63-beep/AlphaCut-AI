@@ -1,0 +1,871 @@
+{
+  "ok": true,
+  "synced": false,
+  "offline_catalog": true,
+  "internet_connected": true,
+  "available_count": 8,
+  "empty": false,
+  "empty_message": "Add an API key or install a local model to unlock models",
+  "available_providers": [
+    "Groq",
+    "Bria",
+    "NVIDIA NIM",
+    "OpenAI",
+    "Gemini",
+    "AIML",
+    "NVIDIA Offline",
+    "Local ONNX"
+  ],
+  "nvidia_offline": {
+    "installed_count": 1,
+    "total_count": 2,
+    "installed_ratio": "1 / 2",
+    "download_endpoint": "/api/nvidia/download",
+    "sub_models": [
+      {
+        "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B",
+        "label": "NVIDIA-Nemotron-3.5-Bolt-E4B",
+        "role": "Fast · Local Single-GPU (~6.71 GiB)",
+        "model_role": "Fast",
+        "approx_gib": 6.71,
+        "weights_present": true,
+        "status_badge": "Catalog Ready",
+        "download_endpoint": "/api/nvidia/download",
+        "default": true,
+        "enabled": true,
+        "source": "local"
+      },
+      {
+        "id": "nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1",
+        "label": "Llama-3.1-Nemotron-Nano-VL-8B-V1",
+        "role": "Better · Multimodal VL (~16.26 GiB)",
+        "model_role": "Better",
+        "approx_gib": 16.26,
+        "weights_present": false,
+        "status_badge": "Weights not downloaded",
+        "download_endpoint": "/api/nvidia/download",
+        "default": false,
+        "enabled": false,
+        "source": "local"
+      }
+    ]
+  },
+  "sections": {
+    "image": {
+      "Fast": {
+        "default": "Local ONNX",
+        "empty": false,
+        "providers": [
+          {
+            "id": "Local ONNX",
+            "label": "Local ONNX",
+            "default": true,
+            "live_verified": false,
+            "source": "local",
+            "sub_models": [
+              {
+                "id": "isnet-general-use",
+                "label": "isnet-general-use",
+                "role": "Fast local ONNX cutout",
+                "default": true,
+                "enabled": true,
+                "source": "local"
+              },
+              {
+                "id": "birefnet-general",
+                "label": "birefnet-general",
+                "role": "Better ONNX alpha matting",
+                "default": false,
+                "enabled": true,
+                "source": "local"
+              }
+            ]
+          },
+          {
+            "id": "NVIDIA Offline",
+            "label": "NVIDIA Offline",
+            "default": false,
+            "live_verified": false,
+            "source": "local",
+            "weights_present": true,
+            "sub_models": [
+              {
+                "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "label": "NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "role": "Fast · Local Single-GPU (~6.71 GiB)",
+                "model_role": "Fast",
+                "approx_gib": 6.71,
+                "weights_present": true,
+                "status_badge": "Catalog Ready",
+                "download_endpoint": "/api/nvidia/download",
+                "default": true,
+                "enabled": true,
+                "source": "local"
+              },
+              {
+                "id": "nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1",
+                "label": "Llama-3.1-Nemotron-Nano-VL-8B-V1",
+                "role": "Better · Multimodal VL (~16.26 GiB)",
+                "model_role": "Better",
+                "approx_gib": 16.26,
+                "weights_present": false,
+                "status_badge": "Weights not downloaded",
+                "download_endpoint": "/api/nvidia/download",
+                "default": false,
+                "enabled": false,
+                "source": "local"
+              }
+            ]
+          },
+          {
+            "id": "Groq",
+            "label": "Groq",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "meta-llama/llama-4-scout-17b-16e-instruct",
+                "label": "llama-4-scout-17b-16e-instruct",
+                "role": "Fast Groq vision & directive model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "NVIDIA NIM",
+            "label": "NVIDIA NIM",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "label": "NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "role": "NVIDIA NIM Fast Nemotron vision model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              },
+              {
+                "id": "nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1",
+                "label": "Llama-3.1-Nemotron-Nano-VL-8B-V1",
+                "role": "NVIDIA NIM Better Nano-VL multimodal model",
+                "default": false,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          }
+        ]
+      },
+      "Better": {
+        "default": "Local ONNX",
+        "empty": false,
+        "providers": [
+          {
+            "id": "Local ONNX",
+            "label": "Local ONNX",
+            "default": true,
+            "live_verified": false,
+            "source": "local",
+            "sub_models": [
+              {
+                "id": "birefnet-general",
+                "label": "birefnet-general",
+                "role": "Better ONNX alpha matting",
+                "default": true,
+                "enabled": true,
+                "source": "local"
+              },
+              {
+                "id": "isnet-general-use",
+                "label": "isnet-general-use",
+                "role": "Fast local ONNX cutout",
+                "default": false,
+                "enabled": true,
+                "source": "local"
+              }
+            ]
+          },
+          {
+            "id": "Bria",
+            "label": "Bria",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "rmbg-2.0",
+                "label": "rmbg-2.0",
+                "role": "remove-bg.bria.ai precision cutout",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              },
+              {
+                "id": "FIBO2",
+                "label": "FIBO2",
+                "role": "Bria studio generation & exact upscale",
+                "default": false,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "NVIDIA NIM",
+            "label": "NVIDIA NIM",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1",
+                "label": "Llama-3.1-Nemotron-Nano-VL-8B-V1",
+                "role": "NVIDIA NIM Better Nano-VL multimodal model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              },
+              {
+                "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "label": "NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "role": "NVIDIA NIM Fast Nemotron vision model",
+                "default": false,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "Groq",
+            "label": "Groq",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "meta-llama/llama-4-scout-17b-16e-instruct",
+                "label": "llama-4-scout-17b-16e-instruct",
+                "role": "Better Groq vision model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "NVIDIA Offline",
+            "label": "NVIDIA Offline",
+            "default": false,
+            "live_verified": false,
+            "source": "local",
+            "weights_present": true,
+            "sub_models": [
+              {
+                "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "label": "NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "role": "Fast · Local Single-GPU (~6.71 GiB)",
+                "model_role": "Fast",
+                "approx_gib": 6.71,
+                "weights_present": true,
+                "status_badge": "Catalog Ready",
+                "download_endpoint": "/api/nvidia/download",
+                "default": true,
+                "enabled": true,
+                "source": "local"
+              }
+            ]
+          }
+        ]
+      },
+      "Upscale / Clean": {
+        "default": "Local ONNX",
+        "empty": false,
+        "providers": [
+          {
+            "id": "Local ONNX",
+            "label": "Local ONNX",
+            "default": true,
+            "live_verified": false,
+            "source": "local",
+            "sub_models": [
+              {
+                "id": "birefnet-general",
+                "label": "birefnet-general",
+                "role": "Better ONNX alpha matting & clean edge",
+                "default": true,
+                "enabled": true,
+                "source": "local"
+              },
+              {
+                "id": "isnet-general-use",
+                "label": "isnet-general-use",
+                "role": "Fast local ONNX cutout",
+                "default": false,
+                "enabled": true,
+                "source": "local"
+              }
+            ]
+          },
+          {
+            "id": "Bria",
+            "label": "Bria",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "FIBO2",
+                "label": "FIBO2",
+                "role": "Bria studio generation & exact upscale",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              },
+              {
+                "id": "rmbg-2.0",
+                "label": "rmbg-2.0",
+                "role": "remove-bg.bria.ai precision cutout",
+                "default": false,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "NVIDIA NIM",
+            "label": "NVIDIA NIM",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "label": "NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "role": "NVIDIA NIM Fast Nemotron vision model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "Groq",
+            "label": "Groq",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "meta-llama/llama-4-scout-17b-16e-instruct",
+                "label": "llama-4-scout-17b-16e-instruct",
+                "role": "Fast Groq vision & directive model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "video": {
+      "Fast": {
+        "default": "Local ONNX",
+        "empty": false,
+        "providers": [
+          {
+            "id": "Local ONNX",
+            "label": "Local ONNX",
+            "default": true,
+            "live_verified": false,
+            "source": "local",
+            "sub_models": [
+              {
+                "id": "isnet-general-use",
+                "label": "isnet-general-use",
+                "role": "Fast local ONNX frame analysis",
+                "default": true,
+                "enabled": true,
+                "source": "local"
+              },
+              {
+                "id": "birefnet-general",
+                "label": "birefnet-general",
+                "role": "Better ONNX alpha matting",
+                "default": false,
+                "enabled": true,
+                "source": "local"
+              }
+            ]
+          },
+          {
+            "id": "NVIDIA Offline",
+            "label": "NVIDIA Offline",
+            "default": false,
+            "live_verified": false,
+            "source": "local",
+            "weights_present": true,
+            "sub_models": [
+              {
+                "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "label": "NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "role": "Fast · Local Single-GPU (~6.71 GiB)",
+                "model_role": "Fast",
+                "approx_gib": 6.71,
+                "weights_present": true,
+                "status_badge": "Catalog Ready",
+                "download_endpoint": "/api/nvidia/download",
+                "default": true,
+                "enabled": true,
+                "source": "local"
+              }
+            ]
+          },
+          {
+            "id": "Groq",
+            "label": "Groq",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "meta-llama/llama-4-scout-17b-16e-instruct",
+                "label": "llama-4-scout-17b-16e-instruct",
+                "role": "Fast Groq vision & directive model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "NVIDIA NIM",
+            "label": "NVIDIA NIM",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "label": "NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "role": "NVIDIA NIM Fast Nemotron vision model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          }
+        ]
+      },
+      "Better": {
+        "default": "Local ONNX",
+        "empty": false,
+        "providers": [
+          {
+            "id": "Local ONNX",
+            "label": "Local ONNX",
+            "default": true,
+            "live_verified": false,
+            "source": "local",
+            "sub_models": [
+              {
+                "id": "birefnet-general",
+                "label": "birefnet-general",
+                "role": "Better ONNX alpha matting",
+                "default": true,
+                "enabled": true,
+                "source": "local"
+              },
+              {
+                "id": "isnet-general-use",
+                "label": "isnet-general-use",
+                "role": "Fast local ONNX cutout",
+                "default": false,
+                "enabled": true,
+                "source": "local"
+              }
+            ]
+          },
+          {
+            "id": "Bria",
+            "label": "Bria",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "rmbg-2.0",
+                "label": "rmbg-2.0",
+                "role": "remove-bg.bria.ai precision cutout",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "NVIDIA NIM",
+            "label": "NVIDIA NIM",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1",
+                "label": "Llama-3.1-Nemotron-Nano-VL-8B-V1",
+                "role": "NVIDIA NIM Better Nano-VL multimodal model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "Groq",
+            "label": "Groq",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "meta-llama/llama-4-scout-17b-16e-instruct",
+                "label": "llama-4-scout-17b-16e-instruct",
+                "role": "Better Groq vision model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          }
+        ]
+      },
+      "Upscale / Clean": {
+        "default": "Local ONNX",
+        "empty": false,
+        "providers": [
+          {
+            "id": "Local ONNX",
+            "label": "Local ONNX",
+            "default": true,
+            "live_verified": false,
+            "source": "local",
+            "sub_models": [
+              {
+                "id": "birefnet-general",
+                "label": "birefnet-general",
+                "role": "Better ONNX alpha matting",
+                "default": true,
+                "enabled": true,
+                "source": "local"
+              }
+            ]
+          },
+          {
+            "id": "Bria",
+            "label": "Bria",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "FIBO2",
+                "label": "FIBO2",
+                "role": "Bria studio generation & exact upscale",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "NVIDIA NIM",
+            "label": "NVIDIA NIM",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "label": "NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "role": "NVIDIA NIM Fast Nemotron vision model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "ai": {
+      "Fast": {
+        "default": "Groq",
+        "empty": false,
+        "providers": [
+          {
+            "id": "Groq",
+            "label": "Groq",
+            "default": true,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "meta-llama/llama-4-scout-17b-16e-instruct",
+                "label": "llama-4-scout-17b-16e-instruct",
+                "role": "Fast Groq vision & directive model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "NVIDIA NIM",
+            "label": "NVIDIA NIM",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "label": "NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "role": "NVIDIA NIM Fast Nemotron vision model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "OpenAI",
+            "label": "OpenAI",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "gpt-image-1-mini",
+                "label": "gpt-image-1-mini",
+                "role": "Fast OpenAI image generation",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              },
+              {
+                "id": "gpt-image-1",
+                "label": "gpt-image-1",
+                "role": "Better OpenAI image generation",
+                "default": false,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "Gemini",
+            "label": "Gemini",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "gemini-2.5-flash-image",
+                "label": "gemini-2.5-flash-image",
+                "role": "Fast Gemini image generation",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "AIML",
+            "label": "AIML",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "flux/schnell",
+                "label": "flux/schnell",
+                "role": "AIML Fast image generation",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              },
+              {
+                "id": "flux-pro/v1.1",
+                "label": "flux-pro/v1.1",
+                "role": "AIML Better studio generation",
+                "default": false,
+                "enabled": true,
+                "source": "catalog"
+              },
+              {
+                "id": "bria/remove-background",
+                "label": "bria/remove-background",
+                "role": "AIML subject removal",
+                "default": false,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          }
+        ]
+      },
+      "Better": {
+        "default": "Bria",
+        "empty": false,
+        "providers": [
+          {
+            "id": "Bria",
+            "label": "Bria",
+            "default": true,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "FIBO2",
+                "label": "FIBO2",
+                "role": "Bria studio generation & exact upscale",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              },
+              {
+                "id": "rmbg-2.0",
+                "label": "rmbg-2.0",
+                "role": "remove-bg.bria.ai precision cutout",
+                "default": false,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "NVIDIA NIM",
+            "label": "NVIDIA NIM",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "nvidia/Llama-3.1-Nemotron-Nano-VL-8B-V1",
+                "label": "Llama-3.1-Nemotron-Nano-VL-8B-V1",
+                "role": "NVIDIA NIM Better Nano-VL multimodal model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              },
+              {
+                "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "label": "NVIDIA-Nemotron-3.5-Bolt-E4B",
+                "role": "NVIDIA NIM Fast Nemotron vision model",
+                "default": false,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "OpenAI",
+            "label": "OpenAI",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "gpt-image-1",
+                "label": "gpt-image-1",
+                "role": "Better OpenAI image generation",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              },
+              {
+                "id": "gpt-image-1-mini",
+                "label": "gpt-image-1-mini",
+                "role": "Fast OpenAI image generation",
+                "default": false,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "Gemini",
+            "label": "Gemini",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "gemini-2.5-flash-image",
+                "label": "gemini-2.5-flash-image",
+                "role": "Better Gemini image generation",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "AIML",
+            "label": "AIML",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "flux-pro/v1.1",
+                "label": "flux-pro/v1.1",
+                "role": "AIML Better studio generation",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              },
+              {
+                "id": "flux/schnell",
+                "label": "flux/schnell",
+                "role": "AIML Fast image generation",
+                "default": false,
+                "enabled": true,
+                "source": "catalog"
+              },
+              {
+                "id": "bria/remove-background",
+                "label": "bria/remove-background",
+                "role": "AIML subject removal",
+                "default": false,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          },
+          {
+            "id": "Groq",
+            "label": "Groq",
+            "default": false,
+            "live_verified": false,
+            "source": "catalog",
+            "sub_models": [
+              {
+                "id": "meta-llama/llama-4-scout-17b-16e-instruct",
+                "label": "llama-4-scout-17b-16e-instruct",
+                "role": "Better Groq vision model",
+                "default": true,
+                "enabled": true,
+                "source": "catalog"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

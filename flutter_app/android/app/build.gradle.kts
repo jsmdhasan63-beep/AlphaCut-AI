@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.alphacut.studio.alphacut_ai_studio"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -47,3 +47,4 @@ kotlin {
 flutter {
     source = "../.."
 }
+

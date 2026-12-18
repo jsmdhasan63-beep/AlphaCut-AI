@@ -103,8 +103,12 @@ class _StudioHomeState extends State<StudioHome> {
   Map<String, dynamic>? updateInfo;
   bool checkingUpdate = false;
   bool applyingUpdate = false;
+  late String _backendBaseUrl = defaultTargetPlatform == TargetPlatform.android ? 'http://10.0.2.2:49152' : 'http://127.0.0.1:49152';
   Timer? _promoTimer;
   Timer? _promoHideTimer;
+
+  static const String _appVersion = '0.3.0-beta';
+  static const String _githubLatestReleaseUrl = 'https://api.github.com/repos/jsmdhasan63-beep/AlphaCut-AI/releases/latest';
 
   String get _updatePlatform {
     switch (defaultTargetPlatform) {
@@ -136,23 +140,103 @@ class _StudioHomeState extends State<StudioHome> {
     }));
   }
 
+  ((int, int, int), bool, String) _parseSemver(String raw) {
+    final cleaned = raw.trim().replaceFirst(RegExp(r'^[vV]'), '');
+    final dashIdx = cleaned.indexOf('-');
+    final core = dashIdx >= 0 ? cleaned.substring(0, dashIdx) : cleaned;
+    final pre = dashIdx >= 0 ? cleaned.substring(dashIdx + 1).toLowerCase() : '';
+    final nums = RegExp(r'\d+').allMatches(core).map((m) => int.tryParse(m.group(0) ?? '0') ?? 0).take(3).toList();
+    while (nums.length < 3) {
+      nums.add(0);
+    }
+    return ((nums[0], nums[1], nums[2]), pre.isEmpty, pre);
+  }
+
+  bool _isNewerSemver(String candidate, String current) {
+    final (candCore, candStable, candPre) = _parseSemver(candidate);
+    final (curCore, curStable, curPre) = _parseSemver(current);
+    if (candCore.$1 != curCore.$1) return candCore.$1 > curCore.$1;
+    if (candCore.$2 != curCore.$2) return candCore.$2 > curCore.$2;
+    if (candCore.$3 != curCore.$3) return candCore.$3 > curCore.$3;
+    if (candStable != curStable) return candStable && !curStable;
+    return candPre.compareTo(curPre) > 0;
+  }
+
+  Map<String, dynamic>? _selectReleaseAsset(List<dynamic> rawAssets, String plat) {
+    final assets = rawAssets.whereType<Map<String, dynamic>>().map((a) {
+      return {
+        'name': (a['name'] ?? '').toString(),
+        'download_url': (a['browser_download_url'] ?? a['download_url'] ?? '').toString(),
+      };
+    }).toList();
+    final rules = <String, List<List<String>>>{
+      'windows': [['.exe'], ['windows', '.zip'], ['win', '.zip'], ['.zip']],
+      'macos': [['.dmg'], ['macos', '.zip'], ['darwin', '.zip'], ['.zip']],
+      'android': [['.apk']],
+      'linux': [['.appimage'], ['.tar.gz'], ['.zip']],
+    };
+    for (final tokens in (rules[plat] ?? [['.zip']])) {
+      for (final asset in assets) {
+        final nameL = (asset['name'] as String).toLowerCase();
+        final url = asset['download_url'] as String;
+        if (url.isNotEmpty && tokens.every((t) => nameL.contains(t))) {
+          return asset;
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> _fetchDirectGithubUpdate() async {
+    final resp = await http.get(
+      Uri.parse(_githubLatestReleaseUrl),
+      headers: const {'Accept': 'application/vnd.github+json', 'User-Agent': 'AlphaCut-AI-Studio'},
+    ).timeout(const Duration(seconds: 6));
+    if (resp.statusCode != 200) return null;
+    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final tag = (data['tag_name'] ?? '').toString().trim();
+    if (tag.isEmpty) return null;
+    final latestClean = tag.replaceFirst(RegExp(r'^[vV]'), '');
+    final asset = _selectReleaseAsset((data['assets'] as List<dynamic>?) ?? const [], _updatePlatform);
+    return {
+      'ok': true,
+      'enabled': true,
+      'available': _isNewerSemver(latestClean, _appVersion),
+      'current_version': _appVersion,
+      'latest_version': latestClean,
+      'tag_name': tag,
+      'release_name': (data['name'] ?? tag).toString(),
+      'release_url': (data['html_url'] ?? '').toString(),
+      'platform': _updatePlatform,
+      'asset': asset,
+    };
+  }
+
   Future<void> _checkAppUpdate({bool showFeedback = false}) async {
     if (mounted) setState(() => checkingUpdate = true);
     try {
-      final uri = _apiUri('/api/system/update-check').replace(queryParameters: {'platform': _updatePlatform});
-      final resp = await http.get(uri).timeout(const Duration(seconds: 4));
-      if (resp.statusCode == 200 && mounted) {
-        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      Map<String, dynamic>? data;
+      try {
+        final uri = _apiUri('/api/system/update-check').replace(queryParameters: {'platform': _updatePlatform});
+        final resp = await http.get(uri).timeout(const Duration(seconds: 4));
+        if (resp.statusCode == 200) {
+          data = jsonDecode(resp.body) as Map<String, dynamic>;
+        }
+      } catch (_) {}
+      data ??= await _fetchDirectGithubUpdate();
+      if (data != null && mounted) {
         setState(() {
           updateInfo = data;
           if (showFeedback) {
-            if (data['available'] == true) {
+            if (data!['available'] == true) {
               notice = 'Update available: v${data['latest_version']} (current ${data['current_version']}).';
             } else {
               notice = (data['reason'] as String?) ?? 'You are running the latest version (${data['current_version']}).';
             }
           }
         });
+      } else if (showFeedback && mounted) {
+        showNotice('Could not reach update check endpoint.');
       }
     } catch (_) {
       if (showFeedback && mounted) showNotice('Could not reach update check endpoint.');
@@ -168,19 +252,31 @@ class _StudioHomeState extends State<StudioHome> {
       notice = 'Downloading update package (API keys preserved in OS app-data)…';
     });
     try {
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        final assetUrl = ((updateInfo?['asset'] as Map<String, dynamic>?)?['download_url'] as String?) ?? '';
+        final releaseUrl = (updateInfo?['release_url'] as String?) ?? '';
+        final targetUrl = assetUrl.startsWith('https://') ? assetUrl : releaseUrl;
+        if (targetUrl.startsWith('https://')) {
+          await launchUrl(Uri.parse(targetUrl), mode: LaunchMode.externalApplication);
+          if (mounted) showNotice('Opened latest Android APK download in browser.');
+          return;
+        }
+      }
       final resp = await http.post(_apiUri('/api/system/update-apply'), body: {'platform': _updatePlatform, 'install': 'true'}).timeout(const Duration(minutes: 3));
       final data = jsonDecode(resp.body) as Map<String, dynamic>;
       if (resp.statusCode != 200) throw Exception(data['detail'] ?? 'Update apply failed.');
       final msg = (data['message'] as String?) ?? 'Update downloaded cleanly.';
-      if (defaultTargetPlatform == TargetPlatform.android) {
-        final assetUrl = ((updateInfo?['asset'] as Map<String, dynamic>?)?['download_url'] as String?) ?? '';
-        if (assetUrl.startsWith('https://')) {
-          unawaited(launchUrl(Uri.parse(assetUrl), mode: LaunchMode.externalApplication));
-        }
-      }
       if (mounted) showNotice(msg);
     } catch (err) {
-      if (mounted) showNotice('Update failed: $err');
+      final assetUrl = ((updateInfo?['asset'] as Map<String, dynamic>?)?['download_url'] as String?) ?? '';
+      final releaseUrl = (updateInfo?['release_url'] as String?) ?? '';
+      final fallbackUrl = assetUrl.startsWith('https://') ? assetUrl : releaseUrl;
+      if (fallbackUrl.startsWith('https://')) {
+        unawaited(launchUrl(Uri.parse(fallbackUrl), mode: LaunchMode.externalApplication));
+        if (mounted) showNotice('Opened release download page in browser.');
+      } else if (mounted) {
+        showNotice('Update failed: $err');
+      }
     } finally {
       if (mounted) setState(() => applyingUpdate = false);
     }
@@ -448,6 +544,7 @@ class _StudioHomeState extends State<StudioHome> {
 
   Future<void> _openStudioMenu() async {
     StateSetter? refreshMenuState;
+    final endpointController = TextEditingController(text: _backendBaseUrl);
     unawaited(_refreshNvidiaStatus().then((_) {
       if (mounted) refreshMenuState?.call(() {});
     }));
@@ -495,6 +592,38 @@ class _StudioHomeState extends State<StudioHome> {
                   const Divider(height: 24, color: Color(0xFF2A2A2A)),
                   _nvidiaModelsCard(hwSummary: hwLine, onAfterAction: () => Navigator.of(ctx).pop()),
                   const Divider(height: 20, color: Color(0xFF2A2A2A)),
+                  Text('BACKEND SERVER', style: StudioTheme.textStyle(color: const Color(0xFF929292), fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.8)),
+                  const SizedBox(height: 6),
+                  Row(children: [
+                    Expanded(
+                      child: TextField(
+                        controller: endpointController,
+                        style: StudioTheme.textStyle(fontSize: 11),
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          hintText: 'http://127.0.0.1:49152',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        final raw = endpointController.text.trim();
+                        if (raw.isNotEmpty) {
+                          setState(() => _backendBaseUrl = raw.startsWith('http://') || raw.startsWith('https://') ? raw : 'http://$raw');
+                          _refreshNvidiaStatus();
+                          _syncAvailableModels(forceLive: true, showFeedback: true);
+                          _checkAppUpdate();
+                        }
+                        Navigator.of(ctx).pop();
+                      },
+                      style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8), minimumSize: Size.zero),
+                      icon: const Icon(Icons.link, size: 13),
+                      label: const Text('Connect', style: TextStyle(fontSize: 10)),
+                    ),
+                  ]),
+                  const Divider(height: 20, color: Color(0xFF2A2A2A)),
                   Row(children: [
                     Expanded(
                       child: Text(
@@ -519,6 +648,7 @@ class _StudioHomeState extends State<StudioHome> {
         },
       ),
     );
+    endpointController.dispose();
   }
 
   Future<void> _locateNvidiaModel(String modelId) async {
@@ -560,9 +690,8 @@ class _StudioHomeState extends State<StudioHome> {
     final host = params['bridge'];
     final token = params['bridge_token'];
     if (!const {'resolve', 'premiere', 'ae', 'capcut'}.contains(host) || token == null || token.isEmpty) return;
-    final apiHost = defaultTargetPlatform == TargetPlatform.android ? '10.0.2.2' : '127.0.0.1';
     try {
-      final uri = Uri.http('$apiHost:49152', '/api/bridge', {'bridge': host, 'bridge_token': token});
+      final uri = _apiUri('/api/bridge').replace(queryParameters: {'bridge': host, 'bridge_token': token});
       final response = await http.get(uri).timeout(const Duration(seconds: 2));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -953,8 +1082,13 @@ class _StudioHomeState extends State<StudioHome> {
     return readPlatformFileBytes(file.path);
   }
 
-  String get _apiHost => defaultTargetPlatform == TargetPlatform.android ? '10.0.2.2' : '127.0.0.1';
-  Uri _apiUri(String path) => Uri.http('$_apiHost:49152', path);
+  String get _apiHost => Uri.tryParse(_backendBaseUrl)?.host ?? (defaultTargetPlatform == TargetPlatform.android ? '10.0.2.2' : '127.0.0.1');
+  Uri _apiUri(String path) {
+    final base = Uri.tryParse(_backendBaseUrl.trim()) ?? Uri.http('127.0.0.1:49152');
+    final cleanPath = path.startsWith('/') ? path : '/$path';
+    final basePath = base.path.endsWith('/') ? base.path.substring(0, base.path.length - 1) : base.path;
+    return base.replace(path: '$basePath$cleanPath');
+  }
 
   Future<void> processImage() async {
     if (imageFile == null) return showNotice('Choose an image first.');
@@ -1294,7 +1428,7 @@ class _StudioHomeState extends State<StudioHome> {
     if (imageOutput == null) return showNotice('Process an image before inserting it into the timeline.');
     final params = Uri.base.queryParameters;
     try {
-      final uri = Uri.http('$_apiHost:49152', '/api/nle/insert', {'bridge': params['bridge'] ?? '', 'bridge_token': params['bridge_token'] ?? ''});
+      final uri = _apiUri('/api/nle/insert').replace(queryParameters: {'bridge': params['bridge'] ?? '', 'bridge_token': params['bridge_token'] ?? ''});
       final request = http.MultipartRequest('POST', uri);
       request.headers['X-Bridge-Session'] = bridgeSessionId!;
       request.fields['track'] = selectedTrack;

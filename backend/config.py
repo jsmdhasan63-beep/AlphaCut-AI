@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     ai_mode_default_provider: str = "bria"
     auto_update_enabled: bool = True
     bridge_shared_token: str = ""
-    update_manifest_url: str = "https://api.github.com/repos/maisaifulhoon/alphacut-ai-studio/releases/latest"
+    update_manifest_url: str = "https://api.github.com/repos/jsmdhasan63-beep/AlphaCut-AI/releases/latest"
     tinyfish_api_key: str = ""
     tinyfish_base_url: str = "https://agent.tinyfish.ai/v1"
     supabase_url: str = ""
@@ -141,10 +141,17 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     bundle_env = get_bundle_root() / ".env"
     user_env = get_user_env_path()
+    candidates: list[Path] = [bundle_env]
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.extend([exe_dir / ".env", exe_dir.parent / ".env"])
+    candidates.append(user_env)
     found: list[str] = []
-    for p in (bundle_env, user_env):
+    for p in candidates:
         try:
-            if p.is_file():
+            if p.is_file() and str(p) not in found:
+                with p.open("r", encoding="utf-8"):
+                    pass
                 found.append(str(p))
         except OSError:
             continue

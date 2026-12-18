@@ -1899,10 +1899,13 @@ def _detect_installed_onnx_models() -> list[dict[str, Any]]:
     better_id = (s.offline_better_model or MODEL_BY_QUALITY["Better"]).strip()
 
     models_cfg = Path(s.nvidia_models_dir or "models")
+    extra_model_dirs: list[Path] = []
     if models_cfg.is_absolute():
         models_root = models_cfg
     elif getattr(sys, "frozen", False):
         models_root = get_app_data_dir() / models_cfg
+        exe_dir = Path(sys.executable).resolve().parent
+        extra_model_dirs.extend([exe_dir / models_cfg, exe_dir.parent / models_cfg])
     else:
         models_root = get_bundle_root() / models_cfg
     u2net_override = os.getenv("U2NET_HOME")
@@ -1911,7 +1914,7 @@ def _detect_installed_onnx_models() -> list[dict[str, Any]]:
 
     found_stems: list[str] = []
     seen: set[str] = set()
-    scan_dirs = [u2net_dir, models_root] if u2net_override else [u2net_dir, rembg_dir, models_root]
+    scan_dirs = [u2net_dir, models_root, *extra_model_dirs] if u2net_override else [u2net_dir, rembg_dir, models_root, *extra_model_dirs]
     for base_dir in scan_dirs:
         if not base_dir.is_dir():
             continue

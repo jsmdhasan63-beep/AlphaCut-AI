@@ -112,7 +112,14 @@ def _models_root() -> Path:
     if cfg.is_absolute():
         return cfg
     if getattr(sys, "frozen", False):
-        return get_app_data_dir() / cfg
+        app_models = get_app_data_dir() / cfg
+        if app_models.is_dir() and any(p.is_dir() for p in app_models.iterdir()):
+            return app_models
+        exe_dir = Path(sys.executable).resolve().parent
+        for candidate in (exe_dir / cfg, exe_dir.parent / cfg):
+            if candidate.is_dir() and any(p.is_dir() for p in candidate.iterdir()):
+                return candidate
+        return app_models
     return ROOT / cfg
 
 

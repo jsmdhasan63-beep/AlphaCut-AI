@@ -10,11 +10,15 @@ if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 
 pyinstaller --noconfirm --clean --distpath $Dist --workpath (Join-Path $Root "packaging\build") (Join-Path $Root "packaging\alphacut_backend.spec")
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller backend build failed with exit code $LASTEXITCODE" }
 
 Push-Location (Join-Path $Root "flutter_app")
 flutter config --enable-windows-desktop
+if ($LASTEXITCODE -ne 0) { throw "flutter config failed" }
 flutter pub get
+if ($LASTEXITCODE -ne 0) { throw "flutter pub get failed" }
 flutter build windows --release
+if ($LASTEXITCODE -ne 0) { throw "flutter build windows --release failed with exit code $LASTEXITCODE" }
 Pop-Location
 
 $FlutterRelease = Join-Path $Root "flutter_app\build\windows\x64\runner\Release"
